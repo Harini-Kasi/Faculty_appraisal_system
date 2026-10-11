@@ -1,5 +1,5 @@
 import React from "react";
-import { ClipboardList, Clock, TrendingUp, LogOut, KeyRound, ListChecks, BarChart2, Users, UserCheck, ShieldCheck, Award, Building } from "lucide-react";
+import { ClipboardList, Clock, TrendingUp, LogOut, KeyRound, ListChecks, BarChart2, Users, UserCheck, ShieldCheck, Award, Building, FileText } from "lucide-react";
 import { useTheme } from "../context/ThemeContext";
 
 export default function Sidebar({ role, activeTab, onTabChange, onLogout, onChangePassword }) {
@@ -73,6 +73,15 @@ export default function Sidebar({ role, activeTab, onTabChange, onLogout, onChan
             >
               <ClipboardList className="sidebar-icon" size={18} />
               <span>Self Appraisal</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sidebar-link ${activeTab === "faculty_appraisal" ? "active" : ""}`}
+              onClick={() => onTabChange("faculty_appraisal")}
+            >
+              <FileText className="sidebar-icon" size={18} />
+              <span>Faculty Appraisal</span>
             </button>
 
             <button

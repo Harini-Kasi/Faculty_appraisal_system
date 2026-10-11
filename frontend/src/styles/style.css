@@ -145,13 +145,13 @@ input, select, textarea {
   width: 52px;
   height: 52px;
   border-radius: 50%;
-  background: #0B5D55;
-  color: #ffffff;
+  background: #0B5D55 !important;
+  color: #ffffff !important;
   font-weight: 700;
   font-size: 0.88rem;
   letter-spacing: 0.5px;
   margin-bottom: 0.85rem;
-  box-shadow: 0 4px 12px rgba(11, 93, 85, 0.25);
+  box-shadow: 0 4px 12px rgba(11, 93, 85, 0.3);
 }
 
 .login-brand h1 {
@@ -208,7 +208,7 @@ input, select, textarea {
 .field-group select:focus {
   border-color: #0B5D55;
   background: #ffffff;
-  box-shadow: 0 0 0 3px rgba(11, 93, 85, 0.15);
+  box-shadow: 0 0 0 3px rgba(11, 93, 85, 0.18);
 }
 
 .field-group input.input-error,
@@ -245,7 +245,8 @@ input, select, textarea {
   display: flex;
 }
 
-#loginForm .btn-login-submit {
+#loginForm .btn-login-submit,
+.btn-login-submit {
   margin-top: 1.3rem;
   width: 100%;
   justify-content: center;
@@ -253,17 +254,20 @@ input, select, textarea {
   font-size: 0.98rem;
   font-weight: 600;
   border-radius: 8px;
-  background: #0B5D55;
-  color: #ffffff;
+  background: #0B5D55 !important;
+  color: #ffffff !important;
   border: none;
   cursor: pointer;
   display: flex;
   align-items: center;
-  transition: background-color 0.18s ease, transform 0.1s ease;
+  box-shadow: 0 4px 12px rgba(11, 93, 85, 0.3);
+  transition: background-color 0.18s ease, transform 0.1s ease, box-shadow 0.18s ease;
 }
 
-#loginForm .btn-login-submit:hover:not(:disabled) {
-  background: #084C46;
+#loginForm .btn-login-submit:hover:not(:disabled),
+.btn-login-submit:hover:not(:disabled) {
+  background: #084C46 !important;
+  box-shadow: 0 6px 16px rgba(11, 93, 85, 0.4);
 }
 
 /* ============================================================

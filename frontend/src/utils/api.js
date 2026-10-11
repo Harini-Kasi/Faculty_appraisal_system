@@ -82,6 +82,7 @@ export const api = {
   // HOD Evaluation
   getHodFacultyList: (department) =>
     request(`/api/hod/faculty-list${department ? `?department=${encodeURIComponent(department)}` : ""}`),
+  getHodFacultyAppraisal: (username) => request(`/api/hod/faculty-appraisal/${encodeURIComponent(username)}`),
   getHodQuestionsForFaculty: (username) => request(`/api/hod/questions/${encodeURIComponent(username)}`),
   saveHodEvaluation: (data) => request("/api/hod/evaluation", { method: "POST", body: data }),
   getHodEvaluation: (username) => request(`/api/hod/evaluation/${encodeURIComponent(username)}`),
@@ -125,6 +126,27 @@ export const api = {
     request(`/api/admin/questions?department=${encodeURIComponent(department)}&designation=${encodeURIComponent(designation)}`),
   saveAdminQuestions: (department, designation, questions) =>
     request("/api/admin/questions", { method: "PUT", body: { department, designation, questions } }),
+  uploadAdminQuestions: async (department, designation, file, saveDirectly = true) => {
+    const token = authToken || sessionStorage.getItem("fpa_auth_token") || "";
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("department", department);
+    formData.append("designation", designation);
+    formData.append("saveDirectly", saveDirectly);
+
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE}/api/admin/questions/upload`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to upload question document.");
+    return data;
+  },
   getAdminSubmissions: (department, designation) => {
     const params = new URLSearchParams();
     if (department) params.set("department", department);

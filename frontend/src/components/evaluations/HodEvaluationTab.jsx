@@ -342,7 +342,7 @@ export default function HodEvaluationTab({ activeTab }) {
                 </div>
 
                 {/* Question Bank Cards */}
-                <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem", marginBottom: "1.5rem" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", marginBottom: "1.25rem" }}>
                   {templateData.questions.map((q, idx) => {
                     const ans = answersMap[q.id] || {};
                     const selectedOpt = q.options.find((o) => String(o.id) === String(ans.selectedOptionId));
@@ -355,21 +355,21 @@ export default function HodEvaluationTab({ activeTab }) {
                           background: "var(--bg-secondary)",
                           border: "1px solid var(--border-color)",
                           borderRadius: "10px",
-                          padding: "1.25rem",
+                          padding: "0.85rem 1.1rem",
                         }}
                       >
-                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "0.5rem" }}>
-                          <span style={{ fontWeight: "700", fontSize: "0.9rem", color: "var(--primary-color)" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.4rem" }}>
+                          <span style={{ fontWeight: "700", fontSize: "0.92rem", color: "var(--primary-color)" }}>
                             Q{idx + 1}. {q.text}
                           </span>
-                          <span style={{ fontSize: "0.8rem", opacity: 0.8, fontWeight: "600" }}>
+                          <span style={{ fontSize: "0.8rem", opacity: 0.85, fontWeight: "600", whiteSpace: "nowrap" }}>
                             Weightage: {q.weightage}x | Score: {itemScore.toFixed(1)} / {(5 * q.weightage).toFixed(1)}
                           </span>
                         </div>
 
                         {/* Options Select */}
-                        <div style={{ marginBottom: "0.75rem" }}>
-                          <label style={{ fontSize: "0.8rem", fontWeight: "600", marginBottom: "0.25rem", display: "block" }}>
+                        <div>
+                          <label style={{ fontSize: "0.78rem", fontWeight: "600", marginBottom: "0.2rem", display: "block" }}>
                             Rating / Option:
                           </label>
                           <select
@@ -377,7 +377,7 @@ export default function HodEvaluationTab({ activeTab }) {
                             value={ans.selectedOptionId || ""}
                             disabled={isSubmitted}
                             onChange={(e) => handleOptionChange(q.id, e.target.value, q.options)}
-                            style={{ width: "100%" }}
+                            style={{ width: "100%", padding: "0.45rem 0.75rem" }}
                           >
                             <option value="">-- Select Rating Option --</option>
                             {q.options.map((opt) => (
@@ -386,23 +386,6 @@ export default function HodEvaluationTab({ activeTab }) {
                               </option>
                             ))}
                           </select>
-                        </div>
-
-                        {/* Evidence Box */}
-                        <div>
-                          <label style={{ fontSize: "0.8rem", fontWeight: "600", marginBottom: "0.25rem", display: "block" }}>
-                            Evidence / Remarks (Max 350 chars):
-                          </label>
-                          <input
-                            type="text"
-                            className="input-styled"
-                            maxLength={350}
-                            placeholder="Enter supporting details or evidence..."
-                            value={ans.evidence || ""}
-                            disabled={isSubmitted}
-                            onChange={(e) => handleEvidenceChange(q.id, e.target.value)}
-                            style={{ width: "100%" }}
-                          />
                         </div>
                       </div>
                     );

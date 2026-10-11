@@ -54,12 +54,13 @@ export async function getHodQuestionsForFaculty(req, res) {
       }
     }
 
-    // 3. Fetch tutorship from academic details
+    // 3. Fetch tutorship from self-appraisal submission first, or fallback to academic details
+    const submission = await SelfAppraisalModel.getLatestSubmission(username);
     const [academic] = await db.query(
       "SELECT tutorship FROM faculty_academic_details WHERE username = ?",
       [username]
     );
-    const tutorship = academic[0]?.tutorship || "";
+    const tutorship = submission?.details?.tutorship || academic[0]?.tutorship || "";
 
     // 4. Determine template code (EVAL1..EVAL12)
     const templateCode = determineHodTemplate(faculty.department, faculty.designation, tutorship);
@@ -137,11 +138,12 @@ export async function saveHodEvaluation(req, res) {
     }
 
     // 3. Determine template and fetch questions
+    const submission = await SelfAppraisalModel.getLatestSubmission(username);
     const [academic] = await db.query(
       "SELECT tutorship FROM faculty_academic_details WHERE username = ?",
       [username]
     );
-    const tutorship = academic[0]?.tutorship || "";
+    const tutorship = submission?.details?.tutorship || academic[0]?.tutorship || "";
     const templateCode = determineHodTemplate(faculty.department, faculty.designation, tutorship);
     const { questions } = await getHodQuestionsByTemplate(templateCode);
 
@@ -337,3 +339,47 @@ async function getAuthenticatedHodDept(req) {
   const [rows] = await db.query("SELECT department FROM faculty WHERE username = ?", [req.session.username]);
   return rows[0]?.department || null;
 }
+
+/**
+ * Get Appraisal details for a department faculty member viewed by HOD.
+ * Enforces HOD department security so HOD can view department faculty alone.
+ */
+export async function getHodFacultyAppraisal(req, res) {
+  const { username } = req.params;
+  try {
+    const db = await getDbPool();
+
+    // 1. Fetch target faculty info
+    const [faculties] = await db.query(
+      "SELECT username, name, department, designation, role, email, phone FROM faculty WHERE username = ?",
+      [username]
+    );
+    if (faculties.length === 0) {
+      return res.status(404).json({ error: "Faculty member not found." });
+    }
+    const faculty = faculties[0];
+
+    // 2. Enforce HOD Department Security
+    if (req.session.role === "hod") {
+      const hodDept = await getAuthenticatedHodDept(req);
+      if (hodDept && hodDept !== faculty.department) {
+        return res.status(403).json({
+          error: `Forbidden: HOD of ${hodDept} cannot view appraisal for faculty from ${faculty.department}.`,
+        });
+      }
+    }
+
+    // 3. Fetch academic details & submission
+    const [academic] = await db.query("SELECT * FROM faculty_academic_details WHERE username = ?", [username]);
+    const submission = await SelfAppraisalModel.getLatestSubmission(username);
+
+    res.json({
+      faculty,
+      academicDetails: academic[0] || null,
+      submission: submission || null,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Error fetching faculty appraisal." });
+  }
+}
+

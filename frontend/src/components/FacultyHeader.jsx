@@ -27,7 +27,10 @@ export default function FacultyHeader({ session, activeTab }) {
         return "Question Builder";
       case "faculty_mgmt":
         return "Faculty Management";
+      case "faculty_appraisal":
+        return "Faculty Appraisal";
       case "appraisal":
+        return session?.role === "hod" ? "Self Appraisal" : "Faculty Appraisal";
       default:
         return "Faculty Appraisal";
     }

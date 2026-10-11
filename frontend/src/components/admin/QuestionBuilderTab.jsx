@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
-import { Plus, Save, Download, FileEdit } from "lucide-react";
+import { Plus, Save, Download, FileEdit, UploadCloud } from "lucide-react";
 import QuestionCard from "./QuestionCard";
+import UploadQuestionsModal from "./UploadQuestionsModal";
 import { QUESTION_BUILDER_DEPARTMENTS, DESIGNATIONS } from "../../utils/constants";
 import { designationLabel } from "../../utils/storage";
 import { useNotification } from "../../context/NotificationContext";
@@ -15,6 +16,7 @@ export default function QuestionBuilderTab() {
   const [builderStatus, setBuilderStatus] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showUploadModal, setShowUploadModal] = useState(false);
   const questionIdCounter = useRef(-1);
 
   async function loadBuilderForm() {
@@ -33,6 +35,22 @@ export default function QuestionBuilderTab() {
     } finally {
       setLoading(false);
     }
+  }
+
+  function handleSuccessSave(res) {
+    if (res.department) setBuilderDept(res.department);
+    if (res.designation) setBuilderDesig(res.designation);
+    showNotification(`Successfully uploaded document and saved ${res.count} question(s) to database!`, "success");
+    setBuilderStatus(`Saved ${res.count} question(s) from document upload.`);
+    loadBuilderForm();
+  }
+
+  function handleLoadIntoBuilder(questions, dept, desig) {
+    if (dept) setBuilderDept(dept);
+    if (desig) setBuilderDesig(desig);
+    setBuilderQuestions(questions);
+    setBuilderStatus(`Loaded ${questions.length} parsed question(s) from document into editor. Click "Save Form" when ready to persist to database.`);
+    showNotification(`Loaded ${questions.length} question(s) into editor from document.`, "success");
   }
 
   function addQuestionCard() {
@@ -160,12 +178,24 @@ export default function QuestionBuilderTab() {
 
   return (
     <div id="builderTab" className="appraisal-tab-content">
-      <p style={{ fontSize: "0.88rem", color: "var(--text-secondary)", marginBottom: "1.25rem", marginTop: "-0.5rem" }}>
-        Design evaluation criteria for a specific department and designation.
-      </p>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.25rem", marginTop: "-0.5rem" }}>
+        <p style={{ fontSize: "0.88rem", color: "var(--text-secondary)", margin: 0 }}>
+          Design evaluation criteria for a specific department and designation.
+        </p>
+
+        <button
+          type="button"
+          className="btn-outline-pdf"
+          onClick={() => setShowUploadModal(true)}
+          style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.45rem 1rem", fontSize: "0.88rem" }}
+        >
+          <UploadCloud size={16} />
+          Upload Document (.docx / .pdf)
+        </button>
+      </div>
 
       <div className="card details-card" style={{ padding: "1.25rem 1.5rem", marginBottom: "1.75rem" }}>
-        <div className="faculty-details-grid" style={{ gridTemplateColumns: "1fr 1fr auto", alignItems: "flex-end", gap: "1rem" }}>
+        <div className="faculty-details-grid" style={{ gridTemplateColumns: "1fr 1fr auto auto", alignItems: "flex-end", gap: "1rem" }}>
           <div className="field-group">
             <label>Department</label>
             <select
@@ -206,6 +236,16 @@ export default function QuestionBuilderTab() {
             <Download size={16} />
             {loading ? "Loading…" : "Load Form"}
           </button>
+
+          <button
+            type="button"
+            className="btn-outline-pdf"
+            style={{ height: "42px", padding: "0 1.25rem", display: "flex", alignItems: "center", gap: "0.4rem" }}
+            onClick={() => setShowUploadModal(true)}
+          >
+            <UploadCloud size={16} />
+            Upload File
+          </button>
         </div>
 
         {builderStatus && (
@@ -232,9 +272,18 @@ export default function QuestionBuilderTab() {
             <h3 style={{ fontSize: "1.1rem", fontWeight: 700, color: "var(--text)", marginBottom: "0.4rem" }}>
               No Questions Added Yet
             </h3>
-            <p className="empty-sub" style={{ fontSize: "0.88rem", color: "var(--text-secondary)", margin: 0 }}>
-              Select a Department and Designation above, then click <strong>"+ Add Question"</strong> to start building the evaluation form.
+            <p className="empty-sub" style={{ fontSize: "0.88rem", color: "var(--text-secondary)", margin: "0 0 1.25rem 0" }}>
+              Select a Department and Designation above, then click <strong>"+ Add Question"</strong> or <strong>"Upload File"</strong> to build the evaluation form.
             </p>
+            <button
+              type="button"
+              className="btn-outline-pdf"
+              onClick={() => setShowUploadModal(true)}
+              style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", padding: "0.6rem 1.25rem" }}
+            >
+              <UploadCloud size={18} />
+              Upload Word (.docx) / PDF File
+            </button>
           </div>
         ) : (
           builderQuestions.map((q, index) => (
@@ -258,16 +307,34 @@ export default function QuestionBuilderTab() {
         )}
       </div>
 
-      <div className="builder-actions" style={{ display: "flex", gap: "1rem", marginTop: "1.75rem" }}>
+      <div className="builder-actions" style={{ display: "flex", gap: "1rem", marginTop: "1.75rem", flexWrap: "wrap" }}>
         <button type="button" className="btn-outline-pdf" onClick={addQuestionCard}>
           <Plus size={16} />
           Add Question
+        </button>
+        <button
+          type="button"
+          className="btn-outline-pdf"
+          onClick={() => setShowUploadModal(true)}
+          style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}
+        >
+          <UploadCloud size={16} />
+          Upload Document
         </button>
         <button type="button" className="btn-submit-pdf" onClick={saveBuilderForm} disabled={saving}>
           <Save size={16} />
           {saving ? "Saving…" : "Save Form"}
         </button>
       </div>
+
+      <UploadQuestionsModal
+        isOpen={showUploadModal}
+        onClose={() => setShowUploadModal(false)}
+        initialDept={builderDept}
+        initialDesig={builderDesig}
+        onSuccessSave={handleSuccessSave}
+        onLoadIntoBuilder={handleLoadIntoBuilder}
+      />
     </div>
   );
 }

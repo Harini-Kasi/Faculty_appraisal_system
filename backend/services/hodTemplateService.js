@@ -1,40 +1,92 @@
 import { getDbPool } from "../config/db.js";
 
 /**
- * Determine old HOD Evaluation template (EVAL1..EVAL12) based on faculty department, designation, and tutorship.
+ * Normalize tutorship string into standardized year code.
+ * Handles representations such as:
+ * - "2nd Year", "II Year", "2", "II", "SECOND" -> "2" (2nd Year UG Tutor)
+ * - "3rd Year", "III Year", "3", "III", "THIRD" -> "3" (3rd Year UG Tutor)
+ * - "Final Year", "IV Year", "4th Year", "4", "IV", "FINAL" -> "4" (Final Year UG Tutor)
+ * - "PG", "Not applicable", "0", "5", etc. -> "5" (Non-UG Tutor)
+ */
+export function normalizeTutorshipCode(tutorship) {
+  if (!tutorship) return "5";
+  const str = String(tutorship).trim().toUpperCase();
+
+  // If PG or Not Applicable or None or 0 or 5
+  if (
+    str.includes("PG") ||
+    str.includes("NOT") ||
+    str.includes("NONE") ||
+    str === "0" ||
+    str === "5"
+  ) {
+    return "5"; // Non-UG tutor -> Normal 4 questions (EVAL12)
+  }
+
+  // 2nd Year / II Year / 2
+  if (
+    str === "2" ||
+    str === "II" ||
+    str.includes("2ND") ||
+    str.includes("II YEAR") ||
+    str.includes("SECOND")
+  ) {
+    return "2";
+  }
+
+  // 3rd Year / III Year / 3
+  if (
+    str === "3" ||
+    str === "III" ||
+    str.includes("3RD") ||
+    str.includes("III YEAR") ||
+    str.includes("THIRD")
+  ) {
+    return "3";
+  }
+
+  // Final Year / IV Year / 4 / 4th Year
+  if (
+    str === "4" ||
+    str === "IV" ||
+    str.includes("FINAL") ||
+    str.includes("4TH") ||
+    str.includes("IV YEAR") ||
+    str.includes("FOURTH")
+  ) {
+    return "4";
+  }
+
+  // 1st Year / I Year (checked after II and III)
+  if (
+    str === "1" ||
+    str === "I" ||
+    str.includes("1ST") ||
+    str === "I YEAR" ||
+    str.includes("FIRST")
+  ) {
+    return "1";
+  }
+
+  return "5";
+}
+
+/**
+ * Determine HOD Evaluation template (EVAL1..EVAL12) based on faculty department, designation, and tutorship.
+ * Business Rule:
+ * IF faculty is a UG Tutor for 2nd Year ("2"), 3rd Year ("3"), or Final Year ("4"):
+ *   -> display TUTOR HOD QUESTION SET (EVAL1 / 10 questions)
+ * ELSE (Not a tutor, PG tutor, 1st year tutor, etc.):
+ *   -> display EXISTING NORMAL 4 HOD QUESTIONS (EVAL12)
  */
 export function determineHodTemplate(department, designation, tutorship) {
-  const dept = String(department || "").trim();
-  const des = String(designation || "").trim();
-  const tut = String(tutorship || "5").trim();
+  const tutCode = normalizeTutorshipCode(tutorship);
 
-  const isSH = dept === "Science & Humanities" || dept === "S&H";
-
-  if (isSH) {
-    if (tut === "1") {
-      const isSeniorSH = ["SH2", "SH3", "SH4", "SH5", "sh2", "sh3", "sh4", "sh5"].includes(des);
-      return isSeniorSH ? "EVAL5" : "EVAL4";
-    } else if (tut === "5" || !tut || tut === "0") {
-      return "EVAL3";
-    }
-    return "EVAL3";
+  if (["2", "3", "4"].includes(tutCode)) {
+    return "EVAL1";
   }
 
-  // Engineering & other departments
-  if (tut === "2") { // II Year Tutor
-    if (des === "AP1" || des === "ap1") return "EVAL1";
-    if (des === "AP2" || des === "ap2") return "EVAL7";
-    return "EVAL10";
-  } else if (tut === "3") { // III Year Tutor
-    if (des === "AP2" || des === "ap2") return "EVAL8";
-    return "EVAL6";
-  } else if (tut === "4") { // IV Year Tutor
-    if (des === "AP1" || des === "ap1") return "EVAL2";
-    if (des === "AP2" || des === "ap2") return "EVAL9";
-    return "EVAL11";
-  } else {
-    return "EVAL12";
-  }
+  return "EVAL12";
 }
 
 /**

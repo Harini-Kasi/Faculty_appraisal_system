@@ -10,6 +10,7 @@ import PerformanceAnalyticsTab from "../components/admin/PerformanceAnalyticsTab
 
 import HodEvaluationTab from "../components/evaluations/HodEvaluationTab";
 import DepartmentAppraisalTab from "../components/evaluations/DepartmentAppraisalTab";
+import FacultyAppraisalTab from "../components/evaluations/FacultyAppraisalTab";
 import PrincipalEvaluationTab from "../components/evaluations/PrincipalEvaluationTab";
 import ReviewerEvaluationTab from "../components/evaluations/ReviewerEvaluationTab";
 import DeanVerificationTab from "../components/evaluations/DeanVerificationTab";
@@ -94,6 +95,11 @@ export default function StaffDashboard() {
           {/* HOD Evaluation Tab */}
           <div className={activeTab === "hod_eval" ? "" : "hidden"}>
             <HodEvaluationTab />
+          </div>
+
+          {/* HOD Faculty Appraisal View Tab */}
+          <div className={activeTab === "faculty_appraisal" ? "" : "hidden"}>
+            <FacultyAppraisalTab />
           </div>
 
           {/* Department Appraisal Tab */}

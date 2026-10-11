@@ -2,6 +2,7 @@ import * as FacultyModel from "../models/Faculty.js";
 import * as SelfAppraisalModel from "../models/SelfAppraisal.js";
 import * as QuestionModel from "../models/Question.js";
 import * as AppraisalService from "../services/appraisalService.js";
+import { extractTextFromFile, parseTextToQuestions } from "../services/documentParser.js";
 
 export async function clearFacultyData(req, res) {
   const { confirm } = req.body || {};
@@ -109,6 +110,47 @@ export async function saveAdminQuestions(req, res) {
   } catch (err) {
     console.error("Save questions error:", err);
     res.status(500).json({ error: "Error saving question set." });
+  }
+}
+
+export async function uploadQuestions(req, res) {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: "No file uploaded. Please select a Word (.docx/.doc) or PDF (.pdf) file." });
+    }
+
+    const { department, designation, saveDirectly } = req.body;
+    if (!department || !designation) {
+      return res.status(400).json({ error: "department and designation parameters are required." });
+    }
+
+    const rawText = await extractTextFromFile(req.file.buffer, req.file.originalname, req.file.mimetype);
+    const questions = parseTextToQuestions(rawText);
+
+    if (questions.length === 0) {
+      return res.status(400).json({
+        error: "Could not detect any questions in the uploaded document. Please ensure questions are numbered or clearly formatted.",
+      });
+    }
+
+    let saved = false;
+    if (saveDirectly === "true" || saveDirectly === true) {
+      await QuestionModel.saveAdminQuestions(department, designation, questions);
+      saved = true;
+    }
+
+    res.json({
+      ok: true,
+      count: questions.length,
+      department,
+      designation,
+      questions,
+      saved,
+      filename: req.file.originalname,
+    });
+  } catch (err) {
+    console.error("Upload questions error:", err);
+    res.status(500).json({ error: err.message || "Failed to process the uploaded file." });
   }
 }
 
