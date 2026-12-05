@@ -5,9 +5,9 @@ import { requireAuth } from "../middleware/authMiddleware.js";
 const router = express.Router();
 
 // Self Appraisal
-router.post("/appraisal/draft", requireAuth("faculty"), appraisalController.saveDraft);
-router.get("/appraisal/draft", requireAuth("faculty"), appraisalController.getDraft);
-router.post("/appraisal/submit", requireAuth("faculty"), appraisalController.submitAppraisal);
+router.post("/appraisal/draft", requireAuth("faculty", "hod"), appraisalController.saveDraft);
+router.get("/appraisal/draft", requireAuth("faculty", "hod"), appraisalController.getDraft);
+router.post("/appraisal/submit", requireAuth("faculty", "hod"), appraisalController.submitAppraisal);
 router.get("/submissions", requireAuth(), appraisalController.getMySubmissions);
 router.get("/appraisal/submissions/:staffId", appraisalController.getAppraisalSubmissions);
 router.get("/appraisal/:staffId", appraisalController.getAppraisal);

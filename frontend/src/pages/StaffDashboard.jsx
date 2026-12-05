@@ -88,57 +88,79 @@ export default function StaffDashboard() {
 
         <div className="pdf-tab-body">
           {/* Faculty / HOD Self Appraisal Tab */}
-          <div className={activeTab === "appraisal" ? "" : "hidden"}>
-            <AppraisalTab onSubmitted={handleSubmitted} />
-          </div>
+          {(userRole === "faculty" || userRole === "hod") && (
+            <div className={activeTab === "appraisal" ? "" : "hidden"}>
+              <AppraisalTab onSubmitted={handleSubmitted} />
+            </div>
+          )}
 
           {/* HOD Evaluation Tab */}
-          <div className={activeTab === "hod_eval" ? "" : "hidden"}>
-            <HodEvaluationTab />
-          </div>
+          {userRole === "hod" && (
+            <div className={activeTab === "hod_eval" ? "" : "hidden"}>
+              <HodEvaluationTab />
+            </div>
+          )}
 
           {/* HOD Faculty Appraisal View Tab */}
-          <div className={activeTab === "faculty_appraisal" ? "" : "hidden"}>
-            <FacultyAppraisalTab />
-          </div>
+          {userRole === "hod" && (
+            <div className={activeTab === "faculty_appraisal" ? "" : "hidden"}>
+              <FacultyAppraisalTab />
+            </div>
+          )}
 
           {/* Department Appraisal Tab */}
-          <div className={activeTab === "dept_appraisal" ? "" : "hidden"}>
-            <DepartmentAppraisalTab />
-          </div>
+          {userRole === "hod" && (
+            <div className={activeTab === "dept_appraisal" ? "" : "hidden"}>
+              <DepartmentAppraisalTab />
+            </div>
+          )}
 
           {/* Principal Evaluation Tab */}
-          <div className={activeTab === "principal_eval" ? "" : "hidden"}>
-            <PrincipalEvaluationTab />
-          </div>
+          {userRole === "principal" && (
+            <div className={activeTab === "principal_eval" ? "" : "hidden"}>
+              <PrincipalEvaluationTab />
+            </div>
+          )}
 
           {/* Reviewer / RAdmin Evaluation Tab */}
-          <div className={activeTab === "reviewer_eval" ? "" : "hidden"}>
-            <ReviewerEvaluationTab />
-          </div>
+          {userRole === "radmin" && (
+            <div className={activeTab === "reviewer_eval" ? "" : "hidden"}>
+              <ReviewerEvaluationTab />
+            </div>
+          )}
 
           {/* Dean / VAdmin Verification Tab */}
-          <div className={activeTab === "dean_verify" ? "" : "hidden"}>
-            <DeanVerificationTab />
-          </div>
+          {userRole === "vadmin" && (
+            <div className={activeTab === "dean_verify" ? "" : "hidden"}>
+              <DeanVerificationTab />
+            </div>
+          )}
 
           {/* History / Submissions Tab */}
-          <div className={activeTab === "history" ? "" : "hidden"}>
-            <HistoryTab refreshKey={historyRefreshKey} />
-          </div>
+          {(userRole === "faculty" || userRole === "hod") && (
+            <div className={activeTab === "history" ? "" : "hidden"}>
+              <HistoryTab refreshKey={historyRefreshKey} />
+            </div>
+          )}
 
-          <div className={activeTab === "submissions" ? "" : "hidden"}>
-            <SubmissionsTab refreshKey={historyRefreshKey} />
-          </div>
+          {(userRole === "principal" || userRole === "radmin" || userRole === "vadmin") && (
+            <div className={activeTab === "submissions" ? "" : "hidden"}>
+              <SubmissionsTab refreshKey={historyRefreshKey} />
+            </div>
+          )}
 
           {/* Performance Analysis Tab */}
-          <div className={activeTab === "performance" ? "" : "hidden"}>
-            <PerformanceTab />
-          </div>
+          {(userRole === "faculty" || userRole === "hod") && (
+            <div className={activeTab === "performance" ? "" : "hidden"}>
+              <PerformanceTab />
+            </div>
+          )}
 
-          <div className={activeTab === "analytics" ? "" : "hidden"}>
-            <PerformanceAnalyticsTab />
-          </div>
+          {(userRole === "principal" || userRole === "radmin" || userRole === "vadmin") && (
+            <div className={activeTab === "analytics" ? "" : "hidden"}>
+              <PerformanceAnalyticsTab />
+            </div>
+          )}
         </div>
       </main>
 

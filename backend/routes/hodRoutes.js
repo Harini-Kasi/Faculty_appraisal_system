@@ -12,7 +12,7 @@ router.get("/hod/evaluation/:username", requireAuth(), hodController.getHodEvalu
 
 router.post("/department-appraisal/draft", requireAuth("hod", "admin"), hodController.saveDepartmentAppraisalDraft);
 router.post("/department-appraisal/submit", requireAuth("hod", "admin"), hodController.submitDepartmentAppraisal);
-router.get("/department-appraisal/reports/summary", hodController.getDepartmentAppraisalReport);
-router.get("/department-appraisal/:department", hodController.getDepartmentAppraisal);
+router.get("/department-appraisal/reports/summary", requireAuth("admin", "principal", "radmin", "vadmin"), hodController.getDepartmentAppraisalReport);
+router.get("/department-appraisal/:department", requireAuth("hod", "admin", "principal", "radmin", "vadmin"), hodController.getDepartmentAppraisal);
 
 export default router;

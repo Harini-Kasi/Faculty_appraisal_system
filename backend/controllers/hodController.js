@@ -14,8 +14,11 @@ import { getDbPool } from "../config/db.js";
 export async function getHodFacultyList(req, res) {
   try {
     const sessionDept = await getAuthenticatedHodDept(req);
+    if (req.session.role === "hod" && !sessionDept) {
+      return res.status(403).json({ error: "Not authorized for this action." });
+    }
     const rows = await SelfAppraisalModel.getHodFacultyList(
-      sessionDept || req.query.department,
+      req.session.role === "hod" ? sessionDept : (sessionDept || req.query.department),
       req.session.username,
       req.session.role
     );
@@ -47,9 +50,9 @@ export async function getHodQuestionsForFaculty(req, res) {
     // 2. Enforce HOD Department Security
     if (req.session.role === "hod") {
       const hodDept = await getAuthenticatedHodDept(req);
-      if (hodDept && hodDept !== faculty.department) {
+      if (!hodDept || hodDept !== faculty.department) {
         return res.status(403).json({
-          error: `Forbidden: HOD of ${hodDept} cannot evaluate faculty from ${faculty.department}.`,
+          error: `Forbidden: HOD of ${hodDept || "unknown"} cannot evaluate faculty from ${faculty.department}.`,
         });
       }
     }
@@ -130,9 +133,9 @@ export async function saveHodEvaluation(req, res) {
     // 2. Enforce HOD Department Security
     if (req.session.role === "hod") {
       const hodDept = await getAuthenticatedHodDept(req);
-      if (hodDept && hodDept !== faculty.department) {
+      if (!hodDept || hodDept !== faculty.department) {
         return res.status(403).json({
-          error: `Forbidden: HOD of ${hodDept} cannot evaluate faculty from ${faculty.department}.`,
+          error: `Forbidden: HOD of ${hodDept || "unknown"} cannot evaluate faculty from ${faculty.department}.`,
         });
       }
     }
@@ -232,8 +235,8 @@ async function handleDepartmentAppraisal(req, isDraft) {
   // Enforce HOD Department Security
   if (req.session.role === "hod") {
     const hodDept = await getAuthenticatedHodDept(req);
-    if (hodDept && hodDept !== department) {
-      const err = new Error(`Forbidden: HOD of ${hodDept} cannot modify Department Appraisal for ${department}.`);
+    if (!hodDept || hodDept !== department) {
+      const err = new Error(`Forbidden: HOD of ${hodDept || "unknown"} cannot modify Department Appraisal for ${department}.`);
       err.status = 403;
       throw err;
     }
@@ -261,11 +264,11 @@ async function handleDepartmentAppraisal(req, isDraft) {
 export async function getDepartmentAppraisal(req, res) {
   const { department } = req.params;
   try {
-    if (req.session.role === "hod") {
+    if (req.session?.role === "hod") {
       const hodDept = await getAuthenticatedHodDept(req);
-      if (hodDept && hodDept !== department) {
+      if (!hodDept || hodDept !== department) {
         return res.status(403).json({
-          error: `Forbidden: HOD of ${hodDept} cannot view Department Appraisal for ${department}.`,
+          error: `Forbidden: HOD of ${hodDept || "unknown"} cannot view Department Appraisal for ${department}.`,
         });
       }
     }
@@ -362,9 +365,9 @@ export async function getHodFacultyAppraisal(req, res) {
     // 2. Enforce HOD Department Security
     if (req.session.role === "hod") {
       const hodDept = await getAuthenticatedHodDept(req);
-      if (hodDept && hodDept !== faculty.department) {
+      if (!hodDept || hodDept !== faculty.department) {
         return res.status(403).json({
-          error: `Forbidden: HOD of ${hodDept} cannot view appraisal for faculty from ${faculty.department}.`,
+          error: `Forbidden: HOD of ${hodDept || "unknown"} cannot view appraisal for faculty from ${faculty.department}.`,
         });
       }
     }
