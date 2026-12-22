@@ -7,6 +7,6 @@ const router = express.Router();
 router.get("/departments", questionController.getDepartments);
 router.get("/designations", questionController.getDesignations);
 router.get("/questions", requireAuth(), questionController.getQuestions);
-router.get("/questions/assigned/:staffId", questionController.getQuestionsAssigned);
+router.get("/questions/assigned/:staffId", requireAuth(), questionController.getQuestionsAssigned);
 
 export default router;

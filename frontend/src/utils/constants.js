@@ -23,4 +23,8 @@ export const DESIGNATIONS = [
   { value: "APSG", label: "Assistant Professor Senior Grade (APSG)" },
   { value: "Associate Professor", label: "Associate Professor" },
   { value: "Professor", label: "Professor" },
+  { value: "SH1", label: "S&H Assistant Professor (Level 1 / SH1)" },
+  { value: "SH2", label: "S&H Assistant Professor (Level 2 / SH2)" },
+  { value: "SH3", label: "S&H Assistant Professor (Level 3 / SH3)" },
+  { value: "SH4", label: "S&H Assistant Professor (Level 4 / SH4)" },
 ];

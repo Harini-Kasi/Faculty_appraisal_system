@@ -1,6 +1,16 @@
 import { getDbPool } from "../config/db.js";
 import { loadQuestionsFor } from "./Question.js";
 
+export const MAX_API_SCORE = 70;
+
+export function calculateApiScore(rawTotal, rawMax) {
+  const safeTotal = Number(rawTotal) || 0;
+  const safeMax = Number(rawMax) || 0;
+  if (safeMax <= 0) return 0;
+  const ratio = Math.min(1, Math.max(0, safeTotal / safeMax));
+  return Math.round(ratio * MAX_API_SCORE * 100) / 100;
+}
+
 export function formatSubmission(row) {
   return {
     id: row.id,
@@ -38,7 +48,9 @@ export async function saveDraftSubmission(username, answers, details) {
   if (faculties.length === 0) throw new Error("Faculty record not found.");
   const faculty = faculties[0];
 
-  const questions = await loadQuestionsFor(faculty.department, faculty.designation);
+  const questions = await loadQuestionsFor(faculty.department, faculty.designation, {
+    sectionCode: "A",
+  });
   const answerByQid = new Map((answers || []).map((a) => [a.questionId, a]));
 
   let totalScore = 0;
@@ -70,8 +82,10 @@ export async function saveDraftSubmission(username, answers, details) {
     });
   }
 
-  totalScore = Math.round(totalScore * 100) / 100;
-  maxScore = Math.round(maxScore * 100) / 100;
+  const rawTotal = Math.round(totalScore * 100) / 100;
+  const rawMax = Math.round(maxScore * 100) / 100;
+  const apiScore = calculateApiScore(rawTotal, rawMax);
+  const normalizedMax = questions.length > 0 ? MAX_API_SCORE : 0;
   const submittedAt = new Date().toISOString();
 
   const [existingDraft] = await db.query(
@@ -84,9 +98,9 @@ export async function saveDraftSubmission(username, answers, details) {
     faculty.name,
     faculty.department,
     faculty.designation,
-    totalScore,
-    maxScore,
-    totalScore,
+    apiScore,
+    normalizedMax,
+    apiScore,
     JSON.stringify(lineItems),
     submittedAt,
     1,
@@ -109,9 +123,17 @@ export async function saveDraftSubmission(username, answers, details) {
          area_of_specialization=?, teaching_experience=?, industry_experience=?,
          courses_taught_odd=?, courses_taught_even=?, ug_projects_guided=?, pg_projects_guided=?, tutorship=?
        WHERE id=?`,
-      [...payload.slice(1), existingDraft[0].id]
+      [...payload.slice(1, 9), ...payload.slice(11), existingDraft[0].id]
     );
-    return { id: existingDraft[0].id, totalScore, maxScore, isDraft: true };
+    return {
+      id: existingDraft[0].id,
+      totalScore: apiScore,
+      maxScore: normalizedMax,
+      apiScore,
+      rawTotalScore: rawTotal,
+      rawMaxScore: rawMax,
+      isDraft: true,
+    };
   } else {
     const [res] = await db.query(
       `INSERT INTO submissions (
@@ -122,7 +144,15 @@ export async function saveDraftSubmission(username, answers, details) {
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       payload
     );
-    return { id: res.insertId, totalScore, maxScore, isDraft: true };
+    return {
+      id: res.insertId,
+      totalScore: apiScore,
+      maxScore: normalizedMax,
+      apiScore,
+      rawTotalScore: rawTotal,
+      rawMaxScore: rawMax,
+      isDraft: true,
+    };
   }
 }
 
@@ -133,8 +163,8 @@ export async function processSubmission(username, answers, details) {
   const faculty = faculties[0];
 
   const [existingFinal] = await db.query(
-    "SELECT id FROM submissions WHERE username = ? AND is_submitted = 1 LIMIT 1",
-    [username]
+    "SELECT id FROM submissions WHERE username = ? AND is_submitted = 1 AND max_score = ? LIMIT 1",
+    [username, MAX_API_SCORE]
   );
   if (existingFinal.length > 0) {
     throw new Error("Your self-appraisal has already been submitted. Contact Admin if you need to re-open submission.");
@@ -144,7 +174,9 @@ export async function processSubmission(username, answers, details) {
     throw new Error("No answers submitted.");
   }
 
-  const questions = await loadQuestionsFor(faculty.department, faculty.designation);
+  const questions = await loadQuestionsFor(faculty.department, faculty.designation, {
+    sectionCode: "A",
+  });
   if (questions.length === 0) {
     throw new Error("No evaluation form exists for your department/designation.");
   }
@@ -159,8 +191,13 @@ export async function processSubmission(username, answers, details) {
     maxScore += maxOptionScore * q.weightage;
 
     const ans = answerByQid.get(q.id);
-    const evidence = (ans?.evidence || "").trim();
+    const rawEvidence = (ans?.evidence || "").trim();
     const option = ans ? q.options.find((o) => o.id === Number(ans.optionId)) : null;
+    const isNotApplicable =
+      option &&
+      (Number(option.score) === 0 ||
+        String(option.text || "").trim().toLowerCase() === "not applicable");
+    const evidence = rawEvidence || (isNotApplicable ? "Not Applicable" : "");
 
     if (!option || !evidence) {
       throw new Error("Please answer every question and provide evidence before submitting.");
@@ -183,8 +220,10 @@ export async function processSubmission(username, answers, details) {
     });
   }
 
-  totalScore = Math.round(totalScore * 100) / 100;
-  maxScore = Math.round(maxScore * 100) / 100;
+  const rawTotal = Math.round(totalScore * 100) / 100;
+  const rawMax = Math.round(maxScore * 100) / 100;
+  const apiScore = calculateApiScore(rawTotal, rawMax);
+  const normalizedMax = questions.length > 0 ? MAX_API_SCORE : 0;
   const submittedAt = new Date().toISOString();
 
   await db.query("DELETE FROM submissions WHERE username = ? AND is_draft = 1", [username]);
@@ -201,9 +240,9 @@ export async function processSubmission(username, answers, details) {
       faculty.name,
       faculty.department,
       faculty.designation,
-      totalScore,
-      maxScore,
-      totalScore,
+      apiScore,
+      normalizedMax,
+      apiScore,
       JSON.stringify(lineItems),
       submittedAt,
       String(details?.areaOfSpecialization || "").trim(),
@@ -217,7 +256,15 @@ export async function processSubmission(username, answers, details) {
     ]
   );
 
-  return { id: res.insertId, totalScore, maxScore, submittedAt };
+  return {
+    id: res.insertId,
+    totalScore: apiScore,
+    maxScore: normalizedMax,
+    apiScore,
+    rawTotalScore: rawTotal,
+    rawMaxScore: rawMax,
+    submittedAt,
+  };
 }
 
 export async function getDraftSubmission(username) {
@@ -538,14 +585,14 @@ export async function loadSubmissionQuestions(username, department, designation)
       sectionLabel: q.section_label || "A. Self Appraisal",
       subsectionCode: q.subsection_code || "A.1",
       subsectionLabel: q.subsection_label || "A.1 Self Development",
-      groupCode: q.group_code || "A1.1",
-      groupLabel: q.group_label || "A1.1 Knowledge / Skill Development",
+      groupCode: q.group_code || "",
+      groupLabel: q.group_label || "",
       section_code: q.section_code || "A",
       section_label: q.section_label || "A. Self Appraisal",
       subsection_code: q.subsection_code || "A.1",
       subsection_label: q.subsection_label || "A.1 Self Development",
-      group_code: q.group_code || "A1.1",
-      group_label: q.group_label || "A1.1 Knowledge / Skill Development",
+      group_code: q.group_code || "",
+      group_label: q.group_label || "",
       text: q.text,
       weightage: q.weightage || 1,
       orderIndex: q.order_index || 0,
@@ -713,15 +760,17 @@ export async function saveVadminAppraisalResponses(username, answers) {
     }
   }
 
-  totalScore = Math.round(totalScore * 100) / 100;
-  maxScore = Math.round(maxScore * 100) / 100;
+  const rawTotal = Math.round(totalScore * 100) / 100;
+  const rawMax = Math.round(maxScore * 100) / 100;
+  const apiScore = calculateApiScore(rawTotal, rawMax);
+  const normalizedMax = questions.length > 0 ? MAX_API_SCORE : 0;
 
   await db.query(
     "UPDATE submissions SET total_score = ?, max_score = ?, api_score = ?, answers_json = ? WHERE id = ?",
-    [totalScore, maxScore, totalScore, JSON.stringify(lineItems), submission.id]
+    [apiScore, normalizedMax, apiScore, JSON.stringify(lineItems), submission.id]
   );
 
-  return { totalScore, maxScore, answers: lineItems };
+  return { totalScore: apiScore, maxScore: normalizedMax, apiScore, answers: lineItems };
 }
 
 export async function saveDeanVerification({ username, remarks, pendingAnswers, verifier }) {
@@ -749,7 +798,9 @@ export async function saveDeanVerification({ username, remarks, pendingAnswers, 
     const [faculties] = await db.query("SELECT department, designation FROM faculty WHERE username = ?", [username]);
     if (faculties.length > 0) {
       const faculty = faculties[0];
-      const questions = await loadQuestionsFor(faculty.department, faculty.designation);
+      const questions = await loadQuestionsFor(faculty.department, faculty.designation, {
+        sectionCode: "A",
+      });
       const answerByQid = new Map(pendingAnswers.map((a) => [a.questionId, a]));
 
       let totalScore = 0;
@@ -783,11 +834,13 @@ export async function saveDeanVerification({ username, remarks, pendingAnswers, 
         }
       }
       if (lineItems.length > 0) {
-        totalScore = Math.round(totalScore * 100) / 100;
-        maxScore = Math.round(maxScore * 100) / 100;
+        const rawTotal = Math.round(totalScore * 100) / 100;
+        const rawMax = Math.round(maxScore * 100) / 100;
+        const apiScore = calculateApiScore(rawTotal, rawMax);
+        const normalizedMax = questions.length > 0 ? MAX_API_SCORE : 0;
         await db.query(
           "UPDATE submissions SET total_score = ?, max_score = ?, api_score = ?, answers_json = ? WHERE id = ?",
-          [totalScore, maxScore, totalScore, JSON.stringify(lineItems), submission.id]
+          [apiScore, normalizedMax, apiScore, JSON.stringify(lineItems), submission.id]
         );
       }
     }

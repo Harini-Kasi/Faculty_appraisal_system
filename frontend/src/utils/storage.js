@@ -55,8 +55,13 @@ export function designationLabel(code) {
     AP2: "Assistant Professor II (AP2)",
     AP3: "Assistant Professor III (AP3)",
     APSG: "Assistant Professor Senior Grade (APSG)",
+    AP4: "Assistant Professor Senior Grade (APSG)",
     "Associate Professor": "Associate Professor",
     Professor: "Professor",
+    SH1: "S&H Assistant Professor (Level 1 / SH1)",
+    SH2: "S&H Assistant Professor (Level 2 / SH2)",
+    SH3: "S&H Assistant Professor (Level 3 / SH3)",
+    SH4: "S&H Assistant Professor (Level 4 / SH4)",
   };
   return map[code] || code;
 }

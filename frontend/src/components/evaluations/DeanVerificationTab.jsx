@@ -5,41 +5,7 @@ import { useAuth } from "../../context/AuthContext";
 import { api } from "../../utils/api";
 import StaffQuestionCard from "../staff/StaffQuestionCard";
 import FacultyDetailsForm, { EMPTY_FACULTY_DETAILS } from "../staff/FacultyDetailsForm";
-
-function groupQuestions(questions) {
-  const sections = [];
-  const sectionMap = new Map();
-
-  (questions || []).forEach((q) => {
-    const sKey = q.sectionLabel || q.section_label || (q.sectionCode ? `Section ${q.sectionCode}` : "Section A");
-    const subKey = q.subsectionLabel || q.subsection_label || (q.subsectionCode ? `Subsection ${q.subsectionCode}` : "General");
-    const grpKey = q.groupLabel || q.group_label || (q.groupCode ? `Group ${q.groupCode}` : "");
-
-    if (!sectionMap.has(sKey)) {
-      const section = { label: sKey, subsections: [], _subMap: new Map() };
-      sectionMap.set(sKey, section);
-      sections.push(section);
-    }
-    const section = sectionMap.get(sKey);
-
-    if (!section._subMap.has(subKey)) {
-      const stableKey = `${q.sectionCode || q.section_code || sKey}__${q.subsectionCode || q.subsection_code || subKey}`;
-      const subsection = { label: subKey, key: stableKey, groups: [], _grpMap: new Map() };
-      section._subMap.set(subKey, subsection);
-      section.subsections.push(subsection);
-    }
-    const subsection = section._subMap.get(subKey);
-
-    if (!subsection._grpMap.has(grpKey)) {
-      const group = { label: grpKey, questions: [] };
-      subsection._grpMap.set(grpKey, group);
-      subsection.groups.push(group);
-    }
-    subsection._grpMap.get(grpKey).questions.push(q);
-  });
-
-  return sections;
-}
+import { groupAppraisalQuestions } from "../../utils/questionGrouping";
 
 export default function DeanVerificationTab() {
   const { showNotification } = useNotification();
@@ -245,7 +211,7 @@ export default function DeanVerificationTab() {
     };
   }, [appraisalData, answers]);
 
-  const grouped = useMemo(() => groupQuestions(appraisalData?.questions || []), [appraisalData?.questions]);
+  const grouped = useMemo(() => groupAppraisalQuestions(appraisalData?.questions || []), [appraisalData?.questions]);
 
   async function handleSaveChanges() {
     if (!selectedStaff || appraisalData?.isVerified) return;
@@ -535,7 +501,7 @@ export default function DeanVerificationTab() {
 
                         {isExpanded &&
                           subsection.groups.map((group) => (
-                            <div key={group.label} className="appraisal-group-block">
+                            <div key={group.key} className="appraisal-group-block">
                               {group.label && <h4 className="group-heading-title">{group.label}</h4>}
                               <div className="question-list-grid">
                                 {group.questions.map((q) => {

@@ -1,24 +1,72 @@
 import { getDbPool } from "../config/db.js";
 
-export async function loadQuestionsFor(department, designation) {
+function resolveAp1TutorshipKey(tutorship) {
+  const val = String(tutorship || "").trim().toUpperCase();
+  if (val === "II YEAR" || val === "III YEAR" || val === "2" || val === "3" || val === "II" || val === "III") {
+    return "II_III";
+  }
+  if (val === "IV YEAR" || val === "4" || val === "IV") {
+    return "IV";
+  }
+  return null;
+}
+
+function normalizeDepartment(department) {
+  const val = String(department || "").trim();
+  const upper = val.toUpperCase().replace(/\s+/g, "");
+  if (upper === "SH" || upper === "S&H") return "S&H";
+  return val;
+}
+
+function normalizeDesignation(designation) {
+  const val = String(designation || "").trim();
+  if (val.toUpperCase() === "AP4") return "APSG";
+  return val;
+}
+
+export async function loadQuestionsFor(department, designation, tutorshipOrOptions) {
   const db = await getDbPool();
+  const isOptionsObj =
+    typeof tutorshipOrOptions === "object" && tutorshipOrOptions !== null;
+  const tutorship = isOptionsObj ? tutorshipOrOptions.tutorship : tutorshipOrOptions;
+  const sectionCode = isOptionsObj ? tutorshipOrOptions.sectionCode : undefined;
+  const normDept = normalizeDepartment(department);
+  const normDesig = normalizeDesignation(designation);
+
   let [qRows] = await db.query(
     `SELECT * FROM questions WHERE department = ? AND designation = ? ORDER BY order_index ASC, id ASC`,
-    [department, designation]
+    [normDept, normDesig]
   );
 
-  if (qRows.length === 0 && department !== "S&H") {
+  if (qRows.length === 0 && normDept !== "S&H") {
     [qRows] = await db.query(
       `SELECT * FROM questions WHERE department = 'Engineering' AND designation = ? ORDER BY order_index ASC, id ASC`,
-      [designation]
+      [normDesig]
     );
   }
 
   if (qRows.length === 0) {
     [qRows] = await db.query(
       `SELECT * FROM questions WHERE designation = ? ORDER BY order_index ASC, id ASC`,
-      [designation]
+      [normDesig]
     );
+  }
+
+  // Enforce section-level filtering across all departments and designations when requested
+  if (sectionCode) {
+    const targetSec = String(sectionCode).trim().toUpperCase();
+    qRows = qRows.filter(
+      (q) => String(q.section_code || "").trim().toUpperCase() === targetSec
+    );
+  }
+
+  // Tutorship-year filtering (for tutor-conditional items when tutorship is supplied)
+  if (tutorship !== undefined) {
+    const tutKey = resolveAp1TutorshipKey(tutorship);
+    qRows = qRows.filter((q) => {
+      if (!q.tutorship_year) return true;
+      return tutKey !== null && q.tutorship_year === tutKey;
+    });
   }
 
   const result = [];
@@ -56,6 +104,7 @@ export async function saveAdminQuestions(department, designation, questions) {
         q.subsectionLabel || "",
         q.groupCode || "",
         q.groupLabel || "",
+        q.tutorshipYear || null,
         q.text,
         q.weightage,
         index,
@@ -69,7 +118,7 @@ export async function saveAdminQuestions(department, designation, questions) {
           `UPDATE questions SET
              department = ?, designation = ?, section_code = ?, section_label = ?,
              subsection_code = ?, subsection_label = ?, group_code = ?, group_label = ?,
-             text = ?, weightage = ?, order_index = ?
+             tutorship_year = ?, text = ?, weightage = ?, order_index = ?
            WHERE id = ${questionId}`,
           payload
         );
@@ -77,8 +126,8 @@ export async function saveAdminQuestions(department, designation, questions) {
         const [qRes] = await connection.query(
           `INSERT INTO questions
              (department, designation, section_code, section_label, subsection_code,
-              subsection_label, group_code, group_label, text, weightage, order_index)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              subsection_label, group_code, group_label, tutorship_year, text, weightage, order_index)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           payload
         );
         questionId = qRes.insertId;

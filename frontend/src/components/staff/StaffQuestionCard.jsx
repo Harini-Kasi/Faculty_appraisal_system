@@ -24,7 +24,7 @@ export default function StaffQuestionCard({
           <label className="col-label">Performance Rating</label>
           <select
             className="input-styled pdf-select"
-            value={answer?.optionId || ""}
+            value={answer?.optionId ?? ""}
             disabled={disabled}
             onChange={(e) => onSelectChange && onSelectChange(question.id, e.target.value)}
           >

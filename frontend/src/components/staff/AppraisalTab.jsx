@@ -1,46 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, Save, Send } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Save, Send } from "lucide-react";
 import StaffQuestionCard from "./StaffQuestionCard";
 import FacultyDetailsForm, { EMPTY_FACULTY_DETAILS, FACULTY_DETAIL_FIELDS } from "./FacultyDetailsForm";
 import { useNotification } from "../../context/NotificationContext";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../utils/api";
 import { roundClean, readDraft, writeDraft, clearDraft } from "../../utils/storage";
-
-function groupQuestions(questions) {
-  const sections = [];
-  const sectionMap = new Map();
-
-  questions.forEach((q) => {
-    const sKey = q.sectionLabel || "A. Self Appraisal";
-    const subKey = q.subsectionLabel || "A.1 Self Development";
-    const grpKey = q.groupLabel || "A1.1 Knowledge / Skill Development";
-
-    if (!sectionMap.has(sKey)) {
-      const section = { label: sKey, subsections: [], _subMap: new Map() };
-      sectionMap.set(sKey, section);
-      sections.push(section);
-    }
-    const section = sectionMap.get(sKey);
-
-    if (!section._subMap.has(subKey)) {
-      const stableKey = `${q.sectionCode || sKey}__${q.subsectionCode || subKey}`;
-      const subsection = { label: subKey, key: stableKey, groups: [], _grpMap: new Map() };
-      section._subMap.set(subKey, subsection);
-      section.subsections.push(subsection);
-    }
-    const subsection = section._subMap.get(subKey);
-
-    if (!subsection._grpMap.has(grpKey)) {
-      const group = { label: grpKey, questions: [] };
-      subsection._grpMap.set(grpKey, group);
-      subsection.groups.push(group);
-    }
-    subsection._grpMap.get(grpKey).questions.push(q);
-  });
-
-  return sections;
-}
+import { groupAppraisalQuestions } from "../../utils/questionGrouping";
 
 export default function AppraisalTab({ onSubmitted }) {
   const { showNotification } = useNotification();
@@ -54,9 +20,22 @@ export default function AppraisalTab({ onSubmitted }) {
   const [saving, setSaving] = useState(false);
   const [details, setDetails] = useState(EMPTY_FACULTY_DETAILS);
   const [detailErrorKeys, setDetailErrorKeys] = useState(new Set());
-  
-  // Keep subsections expanded by default so form looks like PDF on initial view
+  const [submittedRecord, setSubmittedRecord] = useState(null);
+
   const [expandedSubsections, setExpandedSubsections] = useState(new Set());
+  const [collapsedSections, setCollapsedSections] = useState(new Set());
+
+  function toggleSection(sectionLabel) {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionLabel)) {
+        next.delete(sectionLabel);
+      } else {
+        next.add(sectionLabel);
+      }
+      return next;
+    });
+  }
 
   function handleDetailChange(key, value) {
     setDetails((prev) => ({ ...prev, [key]: value }));
@@ -83,35 +62,93 @@ export default function AppraisalTab({ onSubmitted }) {
   async function loadQuestions() {
     setLoading(true);
     try {
-      const data = await api.getQuestions();
-      setQuestions(data.questions);
+      const [data, serverDraft, mySubmissions] = await Promise.all([
+        api.getQuestions(),
+        api.getAppraisalDraft().catch(() => null),
+        api.getMySubmissions().catch(() => []),
+      ]);
+      // Faculty Self-Appraisal displays ONLY Section A (KPI self-appraisal) across all levels
+      const loadedQuestions = (data.questions || []).filter(
+        (q) => (q.sectionCode || "A").toUpperCase() === "A"
+      );
+      setQuestions(loadedQuestions);
       const initial = {};
-      const allSubKeys = new Set();
 
-      data.questions.forEach((q) => {
+      loadedQuestions.forEach((q) => {
         initial[q.id] = { optionId: "", evidence: "" };
       });
 
-      // All subcategories start collapsed by default as requested
-      setExpandedSubsections(new Set());
+      // Expand the first Section A subsection on initial load so KPIs appear immediately
+      if (loadedQuestions.length > 0) {
+        const firstQ = loadedQuestions[0];
+        const firstKey = `${firstQ.sectionCode || firstQ.sectionLabel || "A. Self Appraisal"}__${
+          firstQ.subsectionCode || firstQ.subsectionLabel || "A.1 Self Development"
+        }`;
+        setExpandedSubsections(new Set([firstKey]));
+      } else {
+        setExpandedSubsections(new Set());
+      }
 
-      const draft = readDraft(session?.username);
-      if (draft) {
-        if (draft.answers) {
-          Object.keys(initial).forEach((qId) => {
-            const saved = draft.answers[qId];
-            if (saved) {
-              initial[qId] = {
-                optionId: saved.optionId ?? "",
-                evidence: saved.evidence ?? "",
-              };
-            }
+      const latestSubmitted = Array.isArray(mySubmissions)
+        ? mySubmissions.find((s) => s.isSubmitted && Number(s.maxScore) === MAX_API_SCORE) || null
+        : null;
+
+      let restoredDetails = { ...EMPTY_FACULTY_DETAILS };
+      if (latestSubmitted) {
+        setSubmittedRecord(latestSubmitted);
+        if (Array.isArray(latestSubmitted.answers)) {
+          latestSubmitted.answers.forEach((saved) => {
+            if (!saved || !Object.prototype.hasOwnProperty.call(initial, saved.questionId)) return;
+            const q = loadedQuestions.find((item) => item.id === saved.questionId);
+            const matchedOpt = q?.options?.find(
+              (o) =>
+                (saved.optionId != null && String(o.id) === String(saved.optionId)) ||
+                (saved.selectedOption && o.text === saved.selectedOption)
+            );
+            initial[saved.questionId] = {
+              optionId: matchedOpt ? String(matchedOpt.id) : saved.optionId ?? "",
+              evidence: saved.evidence ?? "",
+            };
           });
         }
-        setDetails({ ...EMPTY_FACULTY_DETAILS, ...(draft.details || {}) });
+        if (latestSubmitted.details) {
+          restoredDetails = { ...restoredDetails, ...latestSubmitted.details };
+        }
       } else {
-        setDetails(EMPTY_FACULTY_DETAILS);
+        setSubmittedRecord(null);
+        if (serverDraft) {
+          if (Array.isArray(serverDraft.answers)) {
+            serverDraft.answers.forEach((saved) => {
+              if (saved && Object.prototype.hasOwnProperty.call(initial, saved.questionId)) {
+                initial[saved.questionId] = {
+                  optionId: saved.optionId ?? "",
+                  evidence: saved.evidence ?? "",
+                };
+              }
+            });
+          }
+          if (serverDraft.details) {
+            restoredDetails = { ...restoredDetails, ...serverDraft.details };
+          }
+        }
+
+        const draft = readDraft(session?.username);
+        if (draft) {
+          if (draft.answers) {
+            Object.keys(initial).forEach((qId) => {
+              const saved = draft.answers[qId];
+              if (saved) {
+                initial[qId] = {
+                  optionId: saved.optionId ?? "",
+                  evidence: saved.evidence ?? "",
+                };
+              }
+            });
+          }
+          restoredDetails = { ...restoredDetails, ...(draft.details || {}) };
+        }
       }
+      setDetails(restoredDetails);
 
       setAnswers(initial);
       setErrorQids(new Set());
@@ -128,7 +165,20 @@ export default function AppraisalTab({ onSubmitted }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const grouped = useMemo(() => groupQuestions(questions), [questions]);
+  const grouped = useMemo(() => groupAppraisalQuestions(questions), [questions]);
+
+  const allSubsectionKeys = useMemo(
+    () => grouped.flatMap((sec) => sec.subsections.map((sub) => sub.key)),
+    [grouped]
+  );
+
+  function goToSubsection(targetKey) {
+    setExpandedSubsections(new Set([targetKey]));
+    const el = document.querySelector(`[data-subsection-key="${CSS.escape(targetKey)}"]`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
 
   function handleSelectChange(qId, value) {
     setAnswers((prev) => ({ ...prev, [qId]: { ...prev[qId], optionId: value } }));
@@ -148,22 +198,41 @@ export default function AppraisalTab({ onSubmitted }) {
     });
   }
 
-  const { total, max } = useMemo(() => {
-    let t = 0;
-    let m = 0;
+  const MAX_API_SCORE = 70;
+
+  // Calculate Section A API using designation-specific KPI weightages normalized to a max of 70
+  const { apiScore } = useMemo(() => {
+    let rawTotal = 0;
+    let rawMax = 0;
     questions.forEach((q) => {
-      const maxOptionScore = Math.max(...q.options.map((o) => o.score));
-      m += maxOptionScore;
+      const maxOptionScore = q.options?.length
+        ? Math.max(...q.options.map((o) => Number(o.score) || 0), 0)
+        : 0;
+      rawMax += maxOptionScore;
       const answer = answers[q.id];
       if (answer && answer.optionId !== "") {
-        const option = q.options.find((o) => String(o.id) === String(answer.optionId));
-        if (option) t += option.score;
+        const option = q.options?.find((o) => String(o.id) === String(answer.optionId));
+        if (option) rawTotal += Number(option.score) || 0;
       }
     });
-    return { total: roundClean(t), max: roundClean(m) };
+    const ratio = rawMax > 0 ? Math.min(1, Math.max(0, rawTotal / rawMax)) : 0;
+    const normalized = rawMax > 0 ? roundClean(ratio * MAX_API_SCORE) : 0;
+    return { apiScore: normalized };
   }, [questions, answers]);
 
-  function saveDraft() {
+  const displayedApiScore = useMemo(() => {
+    if (!submittedRecord) return apiScore;
+    const subMax = Number(submittedRecord.maxScore) || 0;
+    if (subMax === MAX_API_SCORE) {
+      return Number(submittedRecord.apiScore ?? submittedRecord.totalScore ?? apiScore);
+    }
+    if (subMax > 0) {
+      return roundClean((Number(submittedRecord.totalScore || 0) / subMax) * MAX_API_SCORE);
+    }
+    return apiScore;
+  }, [submittedRecord, apiScore]);
+
+  async function saveDraft() {
     if (questions.length === 0) {
       showNotification("There is no form available to save yet.", "error");
       return;
@@ -171,7 +240,18 @@ export default function AppraisalTab({ onSubmitted }) {
     setSaving(true);
     try {
       writeDraft(session?.username, { details, answers });
+      const payloadAnswers = questions.map((q) => {
+        const a = answers[q.id] || {};
+        return {
+          questionId: q.id,
+          optionId: a.optionId !== "" && a.optionId != null ? Number(a.optionId) : null,
+          evidence: String(a.evidence || ""),
+        };
+      });
+      await api.saveAppraisalDraft(payloadAnswers, details);
       showNotification("Appraisal progress saved successfully.", "success");
+    } catch (err) {
+      showNotification(err.message || "Saved locally, but could not sync draft to server.", "error");
     } finally {
       setSaving(false);
     }
@@ -189,8 +269,14 @@ export default function AppraisalTab({ onSubmitted }) {
 
     questions.forEach((q) => {
       const answer = answers[q.id] || { optionId: "", evidence: "" };
-      const evidence = answer.evidence.trim();
-      if (answer.optionId === "" || !evidence) {
+      const selectedOpt = q.options?.find((o) => String(o.id) === String(answer.optionId));
+      const isNotApplicable =
+        selectedOpt &&
+        (Number(selectedOpt.score) === 0 ||
+          String(selectedOpt.text || "").trim().toLowerCase() === "not applicable");
+      const trimmedEvidence = String(answer.evidence || "").trim();
+      const evidence = trimmedEvidence || (isNotApplicable ? "Not Applicable" : "");
+      if (answer.optionId === "" || !selectedOpt || !evidence) {
         newErrorQids.add(q.id);
         hasError = true;
         return;
@@ -232,10 +318,17 @@ export default function AppraisalTab({ onSubmitted }) {
 
     setSubmitting(true);
     try {
-      await api.submitAppraisal(payloadAnswers, details);
+      const res = await api.submitAppraisal(payloadAnswers, details);
       showNotification("Appraisal submitted successfully!", "success");
       clearDraft(session?.username);
-      setDetails(EMPTY_FACULTY_DETAILS);
+      setSubmittedRecord({
+        id: res.id,
+        totalScore: res.totalScore,
+        maxScore: res.maxScore,
+        apiScore: res.apiScore ?? res.totalScore,
+        isSubmitted: true,
+        details,
+      });
       setDetailErrorKeys(new Set());
       await loadQuestions();
       if (onSubmitted) onSubmitted();
@@ -251,21 +344,52 @@ export default function AppraisalTab({ onSubmitted }) {
       {loading && <div className="empty-state card">Loading your appraisal form…</div>}
 
       {!loading && (
-        <FacultyDetailsForm details={details} onChange={handleDetailChange} errorKeys={detailErrorKeys} />
+        <FacultyDetailsForm
+          details={details}
+          onChange={handleDetailChange}
+          errorKeys={detailErrorKeys}
+          disabled={Boolean(submittedRecord)}
+        />
       )}
 
       {!loading &&
-        grouped.map((section) => (
+        grouped.map((section) => {
+          const isSectionCollapsed = collapsedSections.has(section.label);
+          return (
           <div key={section.label} className="appraisal-section-block">
-            {/* Section Title Banner (Primary color fill) */}
-            <div className="section-banner">
+            {/* Section Title Banner (Primary color fill, clickable expand/collapse) */}
+            <div
+              className="section-banner"
+              role="button"
+              tabIndex={0}
+              aria-expanded={!isSectionCollapsed}
+              onClick={() => toggleSection(section.label)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  toggleSection(section.label);
+                }
+              }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                cursor: "pointer",
+              }}
+            >
               <h3 className="section-banner-title">{section.label || "A. Self Appraisal"}</h3>
+              {isSectionCollapsed ? <ChevronDown size={20} /> : <ChevronUp size={20} />}
             </div>
 
-            {section.subsections.map((subsection) => {
+            {!isSectionCollapsed && section.subsections.map((subsection) => {
               const isExpanded = expandedSubsections.has(subsection.key);
+              const subIdx = allSubsectionKeys.indexOf(subsection.key);
               return (
-                <div key={subsection.key} className="appraisal-subsection-block">
+                <div
+                  key={subsection.key}
+                  data-subsection-key={subsection.key}
+                  className="appraisal-subsection-block"
+                >
                   {/* Accordion header */}
                   <button
                     type="button"
@@ -277,33 +401,78 @@ export default function AppraisalTab({ onSubmitted }) {
                     {isExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
                   </button>
 
-                  {isExpanded &&
-                    subsection.groups.map((group) => (
-                      <div key={group.label} className="appraisal-group-block">
-                        {group.label && <h4 className="group-heading-title">{group.label}</h4>}
-                        <div className="question-list-grid">
-                          {group.questions.map((q) => {
-                            const globalIndex = questions.findIndex((item) => item.id === q.id);
-                            return (
-                              <StaffQuestionCard
-                                key={q.id}
-                                question={q}
-                                index={globalIndex}
-                                answer={answers[q.id] || { optionId: "", evidence: "" }}
-                                onSelectChange={handleSelectChange}
-                                onEvidenceChange={handleEvidenceChange}
-                                hasError={errorQids.has(q.id)}
-                              />
-                            );
-                          })}
+                  {isExpanded && (
+                    <>
+                      {subsection.groups.map((group) => (
+                        <div key={group.key} className="appraisal-group-block">
+                          {group.label && <h4 className="group-heading-title">{group.label}</h4>}
+                          <div className="question-list-grid">
+                            {group.questions.map((q) => {
+                              const globalIndex = questions.findIndex((item) => item.id === q.id);
+                              return (
+                                <StaffQuestionCard
+                                  key={q.id}
+                                  question={q}
+                                  index={globalIndex}
+                                  answer={answers[q.id] || { optionId: "", evidence: "" }}
+                                  onSelectChange={handleSelectChange}
+                                  onEvidenceChange={handleEvidenceChange}
+                                  hasError={errorQids.has(q.id)}
+                                  disabled={Boolean(submittedRecord)}
+                                />
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+
+                      {allSubsectionKeys.length > 1 && (
+                        <div
+                          className="subsection-nav-actions"
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            marginTop: "1rem",
+                            paddingTop: "0.75rem",
+                            borderTop: "1px solid var(--border-color, #e5e7eb)",
+                            gap: "0.75rem",
+                          }}
+                        >
+                          <div>
+                            {subIdx > 0 && (
+                              <button
+                                type="button"
+                                className="btn-outline-pdf"
+                                onClick={() => goToSubsection(allSubsectionKeys[subIdx - 1])}
+                              >
+                                <ChevronLeft size={16} />
+                                Previous
+                              </button>
+                            )}
+                          </div>
+                          <div>
+                            {subIdx < allSubsectionKeys.length - 1 && (
+                              <button
+                                type="button"
+                                className="btn-outline-pdf"
+                                onClick={() => goToSubsection(allSubsectionKeys[subIdx + 1])}
+                              >
+                                Next
+                                <ChevronRight size={16} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               );
             })}
           </div>
-        ))}
+          );
+        })}
 
       {!loading && questions.length === 0 && (
         <div id="staffEmptyState" className="empty-state card">
@@ -315,31 +484,48 @@ export default function AppraisalTab({ onSubmitted }) {
       {!loading && questions.length > 0 && (
         <div id="totalBar" className="pdf-total-bar card">
           <div className="total-score-display">
-            <span className="total-score-label">Total Score</span>
-            <span className="total-score-num">{total}</span>
-            <span className="total-score-max">/ {max}</span>
+            <span className="total-score-label">Academic Performance Index (API):</span>
+            <span className="total-score-num">{Number(displayedApiScore || 0).toFixed(2)}</span>
           </div>
 
           <div className="total-bar-actions">
-            <button
-              type="button"
-              className="btn-outline-pdf"
-              onClick={saveDraft}
-              disabled={saving || submitting}
-            >
-              <Save size={16} />
-              {saving ? "Saving…" : "Save Draft"}
-            </button>
-            
-            <button
-              id="submitAppraisalBtn"
-              className="btn-submit-pdf"
-              onClick={submitAppraisal}
-              disabled={submitting}
-            >
-              <Send size={16} />
-              {submitting ? "Submitting…" : "Submit Appraisal"}
-            </button>
+            {submittedRecord ? (
+              <span
+                className="submitted-status-pill"
+                style={{
+                  padding: "0.5rem 1rem",
+                  borderRadius: "8px",
+                  background: "rgba(16, 185, 129, 0.12)",
+                  color: "#059669",
+                  fontWeight: 700,
+                  fontSize: "0.9rem",
+                }}
+              >
+                Appraisal Submitted
+              </span>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn-outline-pdf"
+                  onClick={saveDraft}
+                  disabled={saving || submitting}
+                >
+                  <Save size={16} />
+                  {saving ? "Saving…" : "Save Draft"}
+                </button>
+
+                <button
+                  id="submitAppraisalBtn"
+                  className="btn-submit-pdf"
+                  onClick={submitAppraisal}
+                  disabled={submitting}
+                >
+                  <Send size={16} />
+                  {submitting ? "Submitting…" : "Submit Appraisal"}
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

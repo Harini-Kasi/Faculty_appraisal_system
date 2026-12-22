@@ -143,11 +143,15 @@ export async function initDb() {
       subsection_label VARCHAR(255),
       group_code VARCHAR(50),
       group_label VARCHAR(255),
+      tutorship_year VARCHAR(30) DEFAULT NULL,
       text TEXT NOT NULL,
       weightage DOUBLE NOT NULL DEFAULT 1,
       order_index INT NOT NULL DEFAULT 0
     ) ENGINE=InnoDB;
   `);
+  try {
+    await db.query("ALTER TABLE questions ADD COLUMN tutorship_year VARCHAR(30) DEFAULT NULL");
+  } catch {}
 
   // 7. Options Table
   await db.query(`
@@ -407,6 +411,13 @@ export async function initDb() {
   // Ensure HOD Questions are imported
   const { importHodQuestions } = await import("../scripts/importHodQuestions.js");
   await importHodQuestions();
+
+  // Ensure AP1 Level-1 PDF questions are synchronized (AP1 Engineering only)
+  const { migrateAp1Questions } = await import("../scripts/migrateAp1Questions.js");
+  await migrateAp1Questions();
+
+  const { migrateAllLevelQuestions } = await import("../scripts/migrateAllLevelQuestions.js");
+  await migrateAllLevelQuestions(pool);
 }
 
 async function seedQuestions(db) {

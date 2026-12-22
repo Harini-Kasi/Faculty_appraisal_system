@@ -9,6 +9,6 @@ export async function getAssignedQuestionsForStaff(staffId, loadQuestionsForFn) 
   if (faculties.length === 0) return null;
   const faculty = faculties[0];
 
-  const rows = await loadQuestionsForFn(faculty.department, faculty.designation);
+  const rows = await loadQuestionsForFn(faculty.department, faculty.designation, { sectionCode: "A" });
   return { staffId, department: faculty.department, designation: faculty.designation, questions: rows };
 }

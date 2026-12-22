@@ -123,9 +123,9 @@ export default function PerformanceTab() {
                 <Award size={24} />
               </div>
               <div className="perf-card-info">
-                <span className="perf-card-label">Latest Total Score</span>
+                <span className="perf-card-label">Academic Performance Index (API)</span>
                 <span className="perf-card-val">
-                  {latestSub.totalScore} / {latestSub.maxScore}
+                  {Number(latestSub.apiScore ?? latestSub.totalScore ?? 0).toFixed(2)}
                 </span>
               </div>
             </div>

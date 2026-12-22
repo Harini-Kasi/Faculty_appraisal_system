@@ -58,8 +58,14 @@ export default function SubmissionCard({ submission, hideWeightage = false, show
         <div className="sub-card-right">
           <div className="sub-score-badge">
             <Award size={16} />
-            <span className="sub-score-num">{submission.totalScore}</span>
-            <span className="sub-score-max">/ {submission.maxScore}</span>
+            <span className="sub-score-num">
+              {Number(submission.maxScore) === 70
+                ? `${hideWeightage ? "Academic Performance Index (API): " : ""}${Number(submission.apiScore ?? submission.totalScore ?? 0).toFixed(2)}`
+                : submission.totalScore}
+            </span>
+            {!(hideWeightage && Number(submission.maxScore) === 70) && (
+              <span className="sub-score-max">/ {submission.maxScore}</span>
+            )}
           </div>
 
           <div className="sub-actions-row">
