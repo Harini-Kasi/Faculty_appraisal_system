@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Save, Send } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Lock, RotateCcw, Save, Send, ShieldCheck, X } from "lucide-react";
 import StaffQuestionCard from "./StaffQuestionCard";
 import FacultyDetailsForm, { EMPTY_FACULTY_DETAILS, FACULTY_DETAIL_FIELDS } from "./FacultyDetailsForm";
 import { useNotification } from "../../context/NotificationContext";
@@ -8,22 +8,64 @@ import { api } from "../../utils/api";
 import { roundClean, readDraft, writeDraft, clearDraft } from "../../utils/storage";
 import { groupAppraisalQuestions } from "../../utils/questionGrouping";
 
+function formatTimestamp(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  return d.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const STATUS_BADGE_STYLES = {
+  "Not Submitted": { bg: "rgba(100, 116, 139, 0.12)", color: "#475569", border: "rgba(100, 116, 139, 0.3)" },
+  Submitted: { bg: "rgba(16, 185, 129, 0.12)", color: "#059669", border: "rgba(16, 185, 129, 0.35)" },
+  Reopened: { bg: "rgba(245, 158, 11, 0.14)", color: "#b45309", border: "rgba(245, 158, 11, 0.4)" },
+  Resubmitted: { bg: "rgba(13, 148, 136, 0.12)", color: "#0f766e", border: "rgba(13, 148, 136, 0.35)" },
+};
+
 export default function AppraisalTab({ onSubmitted }) {
   const { showNotification } = useNotification();
   const { session } = useAuth();
 
   const [questions, setQuestions] = useState([]);
+  const [cycles, setCycles] = useState(["2025-26"]);
+  const [selectedCycle, setSelectedCycle] = useState("2025-26");
   const [loading, setLoading] = useState(true);
   const [answers, setAnswers] = useState({});
+  const [unmatchedSavedAnswers, setUnmatchedSavedAnswers] = useState([]);
   const [errorQids, setErrorQids] = useState(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [details, setDetails] = useState(EMPTY_FACULTY_DETAILS);
+  const [additionalAchievements, setAdditionalAchievements] = useState("");
   const [detailErrorKeys, setDetailErrorKeys] = useState(new Set());
   const [submittedRecord, setSubmittedRecord] = useState(null);
+  const [statusMeta, setStatusMeta] = useState({
+    status: "Not Submitted",
+    isLocked: false,
+    appraisalCycle: "2025-26",
+    submittedAt: "",
+    reopenedAt: "",
+    reopenedBy: "",
+    reopenReason: "",
+    resubmittedAt: "",
+    reopenCount: 0,
+  });
+  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
+  const [pendingSubmitPayload, setPendingSubmitPayload] = useState(null);
+  const loadReqCounterRef = useRef(0);
 
   const [expandedSubsections, setExpandedSubsections] = useState(new Set());
   const [collapsedSections, setCollapsedSections] = useState(new Set());
+
+  const currentStatus = statusMeta.status || "Not Submitted";
+  const isLocked = Boolean(statusMeta.isLocked) || currentStatus === "Submitted" || currentStatus === "Resubmitted";
+  const isReopened = currentStatus === "Reopened";
 
   function toggleSection(sectionLabel) {
     setCollapsedSections((prev) => {
@@ -59,14 +101,18 @@ export default function AppraisalTab({ onSubmitted }) {
     });
   }
 
-  async function loadQuestions() {
+  async function loadQuestions(cycle = selectedCycle) {
+    const reqId = ++loadReqCounterRef.current;
     setLoading(true);
     try {
-      const [data, serverDraft, mySubmissions] = await Promise.all([
+      const [data, appraisalStatusRes, serverDraft, mySubmissions] = await Promise.all([
         api.getQuestions(),
-        api.getAppraisalDraft().catch(() => null),
+        api.getAppraisalStatus(null, cycle).catch(() => null),
+        api.getAppraisalDraft(cycle).catch(() => null),
         api.getMySubmissions().catch(() => []),
       ]);
+      if (reqId !== loadReqCounterRef.current) return;
+
       // Faculty Self-Appraisal displays ONLY Section A (KPI self-appraisal) across all levels
       const loadedQuestions = (data.questions || []).filter(
         (q) => (q.sectionCode || "A").toUpperCase() === "A"
@@ -78,62 +124,129 @@ export default function AppraisalTab({ onSubmitted }) {
         initial[q.id] = { optionId: "", evidence: "" };
       });
 
-      // Expand the first Section A subsection on initial load so KPIs appear immediately
-      if (loadedQuestions.length > 0) {
-        const firstQ = loadedQuestions[0];
-        const firstKey = `${firstQ.sectionCode || firstQ.sectionLabel || "A. Self Appraisal"}__${
-          firstQ.subsectionCode || firstQ.subsectionLabel || "A.1 Self Development"
-        }`;
-        setExpandedSubsections(new Set([firstKey]));
+      const cycleSubmissions = Array.isArray(mySubmissions)
+        ? mySubmissions.filter((s) => (s.appraisalCycle || "2025-26") === cycle)
+        : [];
+      const fallbackSubmitted =
+        cycleSubmissions.find(
+          (s) => s.isSubmitted || s.submissionStatus === "Submitted" || s.submissionStatus === "Resubmitted"
+        ) || null;
+
+      const resolvedStatus =
+        appraisalStatusRes?.status ||
+        (fallbackSubmitted ? fallbackSubmitted.submissionStatus || "Submitted" : "Not Submitted");
+      const resolvedLocked =
+        Boolean(appraisalStatusRes?.isLocked) ||
+        resolvedStatus === "Submitted" ||
+        resolvedStatus === "Resubmitted";
+
+      setStatusMeta({
+        status: resolvedStatus,
+        isLocked: resolvedLocked,
+        appraisalCycle: appraisalStatusRes?.appraisalCycle || cycle,
+        submittedAt: appraisalStatusRes?.submittedAt || fallbackSubmitted?.submittedAt || "",
+        reopenedAt: appraisalStatusRes?.reopenedAt || fallbackSubmitted?.reopenedAt || "",
+        reopenedBy: appraisalStatusRes?.reopenedBy || fallbackSubmitted?.reopenedBy || "",
+        reopenReason: appraisalStatusRes?.reopenReason || fallbackSubmitted?.reopenReason || "",
+        resubmittedAt: appraisalStatusRes?.resubmittedAt || fallbackSubmitted?.resubmittedAt || "",
+        reopenCount: appraisalStatusRes?.reopenCount || 0,
+      });
+
+      // Expand all Section A subsections when submitted/read-only so complete submitted responses are visible;
+      // otherwise expand the first subsection on initial load.
+      const groupedSections = groupAppraisalQuestions(loadedQuestions);
+      const allSubKeys = groupedSections.flatMap((sec) => sec.subsections.map((sub) => sub.key));
+      if (resolvedLocked && allSubKeys.length > 0) {
+        setExpandedSubsections(new Set(allSubKeys));
+      } else if (allSubKeys.length > 0) {
+        setExpandedSubsections(new Set([allSubKeys[0]]));
       } else {
         setExpandedSubsections(new Set());
       }
 
-      const latestSubmitted = Array.isArray(mySubmissions)
-        ? mySubmissions.find((s) => s.isSubmitted && Number(s.maxScore) === MAX_API_SCORE) || null
-        : null;
+      const serverRecord =
+        appraisalStatusRes?.submission || (resolvedLocked ? fallbackSubmitted : null) || serverDraft;
+
+      const unmatched = [];
+      const normText = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+      const usedQuestionIds = new Set();
+
+      const mapAnswerIntoInitial = (saved) => {
+        if (!saved) return;
+        let q = loadedQuestions.find((item) => item.id === saved.questionId);
+        if (q && saved.questionText && normText(q.text) !== normText(saved.questionText)) {
+          const optFits = q.options?.some(
+            (o) =>
+              (saved.optionId != null && String(o.id) === String(saved.optionId)) ||
+              (saved.selectedOption && normText(o.text) === normText(saved.selectedOption))
+          );
+          if (!optFits) q = null;
+        }
+        if (!q && saved.questionText) {
+          q = loadedQuestions.find(
+            (item) => !usedQuestionIds.has(item.id) && normText(item.text) === normText(saved.questionText)
+          );
+        }
+        if (!q) {
+          if (saved.selectedOption || saved.evidence || saved.questionText) {
+            unmatched.push(saved);
+          }
+          return;
+        }
+        usedQuestionIds.add(q.id);
+        const matchedOpt = q.options?.find(
+          (o) =>
+            (saved.optionId != null && String(o.id) === String(saved.optionId)) ||
+            (saved.selectedOption && normText(o.text) === normText(saved.selectedOption))
+        );
+        initial[q.id] = {
+          optionId: matchedOpt ? String(matchedOpt.id) : "",
+          evidence: saved.evidence ?? "",
+          savedOptionLabel: !matchedOpt ? saved.selectedOption || "" : "",
+          savedScore: !matchedOpt ? saved.questionScore ?? saved.optionScore ?? 0 : undefined,
+        };
+      };
 
       let restoredDetails = { ...EMPTY_FACULTY_DETAILS };
-      if (latestSubmitted) {
-        setSubmittedRecord(latestSubmitted);
-        if (Array.isArray(latestSubmitted.answers)) {
-          latestSubmitted.answers.forEach((saved) => {
-            if (!saved || !Object.prototype.hasOwnProperty.call(initial, saved.questionId)) return;
-            const q = loadedQuestions.find((item) => item.id === saved.questionId);
-            const matchedOpt = q?.options?.find(
-              (o) =>
-                (saved.optionId != null && String(o.id) === String(saved.optionId)) ||
-                (saved.selectedOption && o.text === saved.selectedOption)
-            );
-            initial[saved.questionId] = {
-              optionId: matchedOpt ? String(matchedOpt.id) : saved.optionId ?? "",
-              evidence: saved.evidence ?? "",
-            };
-          });
+      let restoredAchievements = "";
+      if (resolvedLocked && serverRecord) {
+        setSubmittedRecord(serverRecord);
+        clearDraft(session?.username);
+        if (Array.isArray(serverRecord.answers)) {
+          serverRecord.answers.forEach(mapAnswerIntoInitial);
         }
-        if (latestSubmitted.details) {
-          restoredDetails = { ...restoredDetails, ...latestSubmitted.details };
+        if (serverRecord.details) {
+          restoredDetails = { ...restoredDetails, ...serverRecord.details };
         }
+        restoredAchievements =
+          serverRecord.additionalAchievements ??
+          serverRecord.details?.additionalAchievements ??
+          appraisalStatusRes?.additionalAchievements ??
+          "";
       } else {
         setSubmittedRecord(null);
-        if (serverDraft) {
-          if (Array.isArray(serverDraft.answers)) {
-            serverDraft.answers.forEach((saved) => {
-              if (saved && Object.prototype.hasOwnProperty.call(initial, saved.questionId)) {
-                initial[saved.questionId] = {
-                  optionId: saved.optionId ?? "",
-                  evidence: saved.evidence ?? "",
-                };
-              }
-            });
+        if (serverRecord) {
+          if (Array.isArray(serverRecord.answers)) {
+            serverRecord.answers.forEach(mapAnswerIntoInitial);
           }
-          if (serverDraft.details) {
-            restoredDetails = { ...restoredDetails, ...serverDraft.details };
+          if (serverRecord.details) {
+            restoredDetails = { ...restoredDetails, ...serverRecord.details };
           }
+          restoredAchievements =
+            serverRecord.additionalAchievements ??
+            serverRecord.details?.additionalAchievements ??
+            appraisalStatusRes?.additionalAchievements ??
+            "";
         }
 
+        // Only overlay localStorage draft if not locked/reopened and matching the active cycle
         const draft = readDraft(session?.username);
-        if (draft) {
+        const canOverlayLocalDraft =
+          draft &&
+          !serverRecord &&
+          resolvedStatus !== "Reopened" &&
+          (!draft.cycle || draft.cycle === cycle);
+        if (canOverlayLocalDraft) {
           if (draft.answers) {
             Object.keys(initial).forEach((qId) => {
               const saved = draft.answers[qId];
@@ -146,24 +259,48 @@ export default function AppraisalTab({ onSubmitted }) {
             });
           }
           restoredDetails = { ...restoredDetails, ...(draft.details || {}) };
+          if (draft.additionalAchievements !== undefined) {
+            restoredAchievements = draft.additionalAchievements;
+          }
         }
       }
+      setUnmatchedSavedAnswers(unmatched);
       setDetails(restoredDetails);
-
+      setAdditionalAchievements(String(restoredAchievements || ""));
       setAnswers(initial);
       setErrorQids(new Set());
       setDetailErrorKeys(new Set());
     } catch (err) {
-      showNotification(err.message || "Could not load your appraisal form.", "error");
+      if (reqId === loadReqCounterRef.current) {
+        showNotification(err.message || "Could not load your appraisal form.", "error");
+      }
     } finally {
-      setLoading(false);
+      if (reqId === loadReqCounterRef.current) {
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
-    loadQuestions();
+    let cancelled = false;
+    api
+      .getAppraisalCycles()
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.cycles) && res.cycles.length > 0 ? res.cycles : ["2025-26"];
+        setCycles(list);
+        if (res?.defaultCycle) setSelectedCycle(res.defaultCycle);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.username]);
+
+  useEffect(() => {
+    loadQuestions(selectedCycle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [session?.username, selectedCycle]);
 
   const grouped = useMemo(() => groupAppraisalQuestions(questions), [questions]);
 
@@ -181,6 +318,7 @@ export default function AppraisalTab({ onSubmitted }) {
   }
 
   function handleSelectChange(qId, value) {
+    if (isLocked) return;
     setAnswers((prev) => ({ ...prev, [qId]: { ...prev[qId], optionId: value } }));
     setErrorQids((prev) => {
       const next = new Set(prev);
@@ -190,6 +328,7 @@ export default function AppraisalTab({ onSubmitted }) {
   }
 
   function handleEvidenceChange(qId, value) {
+    if (isLocked) return;
     setAnswers((prev) => ({ ...prev, [qId]: { ...prev[qId], evidence: value } }));
     setErrorQids((prev) => {
       const next = new Set(prev);
@@ -233,13 +372,16 @@ export default function AppraisalTab({ onSubmitted }) {
   }, [submittedRecord, apiScore]);
 
   async function saveDraft() {
+    if (isLocked) {
+      showNotification("Your appraisal has been submitted successfully. Contact Admin or VAdmin if modifications are required.", "error");
+      return;
+    }
     if (questions.length === 0) {
       showNotification("There is no form available to save yet.", "error");
       return;
     }
     setSaving(true);
     try {
-      writeDraft(session?.username, { details, answers });
       const payloadAnswers = questions.map((q) => {
         const a = answers[q.id] || {};
         return {
@@ -248,16 +390,26 @@ export default function AppraisalTab({ onSubmitted }) {
           evidence: String(a.evidence || ""),
         };
       });
-      await api.saveAppraisalDraft(payloadAnswers, details);
+      await api.saveAppraisalDraft(payloadAnswers, details, selectedCycle, additionalAchievements);
+      writeDraft(session?.username, {
+        cycle: selectedCycle,
+        details,
+        answers,
+        additionalAchievements,
+      });
       showNotification("Appraisal progress saved successfully.", "success");
     } catch (err) {
-      showNotification(err.message || "Saved locally, but could not sync draft to server.", "error");
+      showNotification(err.message || "Could not save draft to server.", "error");
     } finally {
       setSaving(false);
     }
   }
 
-  async function submitAppraisal() {
+  function handleOpenSubmitConfirmation() {
+    if (isLocked) {
+      showNotification("Your appraisal is already submitted and locked.", "error");
+      return;
+    }
     if (questions.length === 0) {
       showNotification("There is no form available to submit.", "error");
       return;
@@ -300,7 +452,7 @@ export default function AppraisalTab({ onSubmitted }) {
     if (hasError) {
       setErrorQids(newErrorQids);
       setDetailErrorKeys(newDetailErrorKeys);
-      
+
       // Auto-expand any subcategory that contains missing/incomplete questions
       const errorSubKeys = new Set(expandedSubsections);
       questions.forEach((q) => {
@@ -316,21 +468,50 @@ export default function AppraisalTab({ onSubmitted }) {
       return;
     }
 
+    setPendingSubmitPayload({ payloadAnswers, details, additionalAchievements });
+    setShowSubmitConfirm(true);
+  }
+
+  async function confirmAndSubmitAppraisal() {
+    if (!pendingSubmitPayload || isLocked) return;
     setSubmitting(true);
     try {
-      const res = await api.submitAppraisal(payloadAnswers, details);
-      showNotification("Appraisal submitted successfully!", "success");
+      const res = await api.submitAppraisal(
+        pendingSubmitPayload.payloadAnswers,
+        pendingSubmitPayload.details,
+        selectedCycle,
+        pendingSubmitPayload.additionalAchievements
+      );
+      const nextStatus = res.submissionStatus || (isReopened ? "Resubmitted" : "Submitted");
+      showNotification(
+        nextStatus === "Resubmitted"
+          ? "Appraisal resubmitted and locked successfully!"
+          : "Appraisal submitted successfully!",
+        "success"
+      );
       clearDraft(session?.username);
+      setShowSubmitConfirm(false);
+      setPendingSubmitPayload(null);
       setSubmittedRecord({
         id: res.id,
         totalScore: res.totalScore,
         maxScore: res.maxScore,
         apiScore: res.apiScore ?? res.totalScore,
+        submissionStatus: nextStatus,
         isSubmitted: true,
-        details,
+        submittedAt: res.submittedAt,
+        resubmittedAt: res.resubmittedAt,
+        details: pendingSubmitPayload.details,
       });
+      setStatusMeta((prev) => ({
+        ...prev,
+        status: nextStatus,
+        isLocked: true,
+        submittedAt: res.submittedAt || prev.submittedAt,
+        resubmittedAt: res.resubmittedAt || prev.resubmittedAt,
+      }));
       setDetailErrorKeys(new Set());
-      await loadQuestions();
+      await loadQuestions(selectedCycle);
       if (onSubmitted) onSubmitted();
     } catch (err) {
       showNotification(err.message || "Could not submit your appraisal.", "error");
@@ -344,11 +525,113 @@ export default function AppraisalTab({ onSubmitted }) {
       {loading && <div className="empty-state card">Loading your appraisal form…</div>}
 
       {!loading && (
+        <div
+          className="card details-card"
+          style={{
+            padding: "1rem 1.25rem",
+            marginBottom: "1.25rem",
+            borderLeft: `4px solid ${(STATUS_BADGE_STYLES[currentStatus] || STATUS_BADGE_STYLES["Not Submitted"]).color}`,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            flexWrap: "wrap",
+            gap: "0.75rem",
+          }}
+        >
+          <div style={{ flex: 1, minWidth: "240px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.35rem" }}>
+              <span
+                data-testid="appraisal-status-badge"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "0.35rem",
+                  padding: "0.28rem 0.75rem",
+                  borderRadius: "999px",
+                  fontSize: "0.8rem",
+                  fontWeight: 700,
+                  background: (STATUS_BADGE_STYLES[currentStatus] || STATUS_BADGE_STYLES["Not Submitted"]).bg,
+                  color: (STATUS_BADGE_STYLES[currentStatus] || STATUS_BADGE_STYLES["Not Submitted"]).color,
+                  border: `1px solid ${(STATUS_BADGE_STYLES[currentStatus] || STATUS_BADGE_STYLES["Not Submitted"]).border}`,
+                }}
+              >
+                {isLocked ? <Lock size={13} /> : isReopened ? <RotateCcw size={13} /> : null}
+                Status: {currentStatus}
+              </span>
+              <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)", fontWeight: 600 }}>
+                Cycle: {statusMeta.appraisalCycle}
+              </span>
+            </div>
+
+            {isLocked && (
+              <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.9rem", color: "var(--text-primary)", fontWeight: 500 }}>
+                Your appraisal has been submitted. You can view your responses, but modifications require reopening by Admin or VAdmin.
+              </p>
+            )}
+
+            {isReopened && (
+              <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.9rem", color: "#92400e", fontWeight: 600 }}>
+                Your appraisal has been reopened. You may update and resubmit your responses.
+              </p>
+            )}
+
+            {!isLocked && !isReopened && (
+              <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.85rem", color: "var(--text-secondary)" }}>
+                Complete all required fields and submit your appraisal before the deadline.
+              </p>
+            )}
+
+            {(statusMeta.submittedAt || statusMeta.reopenedAt || statusMeta.resubmittedAt) && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", marginTop: "0.5rem", fontSize: "0.78rem", color: "var(--text-secondary)" }}>
+                {statusMeta.submittedAt && (
+                  <span>
+                    <strong>Submitted:</strong> {formatTimestamp(statusMeta.submittedAt)}
+                  </span>
+                )}
+                {statusMeta.reopenedAt && (
+                  <span>
+                    <strong>Reopened:</strong> {formatTimestamp(statusMeta.reopenedAt)}
+                    {statusMeta.reopenedBy ? ` by ${statusMeta.reopenedBy}` : ""}
+                    {statusMeta.reopenReason ? ` (${statusMeta.reopenReason})` : ""}
+                  </span>
+                )}
+                {statusMeta.resubmittedAt && (
+                  <span>
+                    <strong>Resubmitted:</strong> {formatTimestamp(statusMeta.resubmittedAt)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <label htmlFor="faculty-cycle-select" style={{ fontSize: "0.84rem", fontWeight: 600, color: "var(--text-secondary)" }}>
+              Appraisal Cycle:
+            </label>
+            <select
+              id="faculty-cycle-select"
+              className="input-styled"
+              value={selectedCycle}
+              onChange={(e) => setSelectedCycle(e.target.value)}
+              style={{ width: "145px", padding: "0.4rem 0.65rem" }}
+            >
+              {cycles.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      {!loading && (
         <FacultyDetailsForm
           details={details}
           onChange={handleDetailChange}
           errorKeys={detailErrorKeys}
-          disabled={Boolean(submittedRecord)}
+          disabled={isLocked}
+          readOnly={isLocked}
         />
       )}
 
@@ -418,7 +701,7 @@ export default function AppraisalTab({ onSubmitted }) {
                                   onSelectChange={handleSelectChange}
                                   onEvidenceChange={handleEvidenceChange}
                                   hasError={errorQids.has(q.id)}
-                                  disabled={Boolean(submittedRecord)}
+                                  disabled={isLocked}
                                 />
                               );
                             })}
@@ -474,6 +757,76 @@ export default function AppraisalTab({ onSubmitted }) {
           );
         })}
 
+      {!loading && isLocked && unmatchedSavedAnswers.length > 0 && (
+        <div className="card details-card" style={{ padding: "1.35rem", marginBottom: "1.5rem" }}>
+          <h3 className="details-card-title" style={{ marginBottom: "1rem" }}>
+            Preserved Submitted Responses (Read-Only)
+          </h3>
+          <div className="question-list-grid">
+            {unmatchedSavedAnswers.map((ans, idx) => (
+              <div key={`preserved-${idx}`} className="pdf-question-card">
+                <h5 className="question-title">
+                  {idx + 1}. {ans.questionText || `Appraisal Criterion ${idx + 1}`}
+                </h5>
+                <div className="question-controls-row">
+                  <div className="question-col rating-col">
+                    <label className="col-label">Performance Rating</label>
+                    <input
+                      type="text"
+                      className="input-styled"
+                      value={ans.selectedOption || "Recorded"}
+                      disabled
+                      readOnly
+                    />
+                  </div>
+                  <div className="question-col score-col">
+                    <label className="col-label">Score</label>
+                    <div className="score-value-box">
+                      <span>{ans.questionScore ?? ans.optionScore ?? 0}</span>
+                    </div>
+                  </div>
+                  <div className="question-col evidence-col">
+                    <label className="col-label">Evidence Details</label>
+                    <textarea
+                      rows={2}
+                      className="input-styled pdf-evidence-textarea"
+                      value={ans.evidence || ""}
+                      disabled
+                      readOnly
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!loading && questions.length > 0 && (
+        <div className="card details-card" style={{ marginBottom: "1.5rem" }}>
+          <h3 className="details-card-title" style={{ marginBottom: "0.75rem" }}>
+            Additional Achievements
+          </h3>
+          <textarea
+            id="additionalAchievementsInput"
+            rows={5}
+            className="input-styled"
+            placeholder="Enter your achievements here..."
+            value={additionalAchievements}
+            disabled={isLocked}
+            readOnly={isLocked}
+            onChange={(e) => !isLocked && setAdditionalAchievements(e.target.value)}
+            style={{
+              width: "100%",
+              minHeight: "120px",
+              resize: "vertical",
+              overflowY: "auto",
+              lineHeight: 1.5,
+            }}
+          />
+        </div>
+      )}
+
       {!loading && questions.length === 0 && (
         <div id="staffEmptyState" className="empty-state card">
           <p>No evaluation form has been published yet for your department and designation.</p>
@@ -489,10 +842,13 @@ export default function AppraisalTab({ onSubmitted }) {
           </div>
 
           <div className="total-bar-actions">
-            {submittedRecord ? (
+            {isLocked ? (
               <span
                 className="submitted-status-pill"
                 style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "0.45rem",
                   padding: "0.5rem 1rem",
                   borderRadius: "8px",
                   background: "rgba(16, 185, 129, 0.12)",
@@ -501,7 +857,11 @@ export default function AppraisalTab({ onSubmitted }) {
                   fontSize: "0.9rem",
                 }}
               >
-                Appraisal Submitted
+                <Lock size={15} />
+                {currentStatus}
+                {(statusMeta.resubmittedAt || statusMeta.submittedAt)
+                  ? ` • ${formatTimestamp(statusMeta.resubmittedAt || statusMeta.submittedAt)}`
+                  : ""}
               </span>
             ) : (
               <>
@@ -517,15 +877,73 @@ export default function AppraisalTab({ onSubmitted }) {
 
                 <button
                   id="submitAppraisalBtn"
+                  type="button"
                   className="btn-submit-pdf"
-                  onClick={submitAppraisal}
+                  onClick={handleOpenSubmitConfirmation}
                   disabled={submitting}
                 >
                   <Send size={16} />
-                  {submitting ? "Submitting…" : "Submit Appraisal"}
+                  {submitting ? "Submitting…" : isReopened ? "Resubmit Appraisal" : "Submit Appraisal"}
                 </button>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {showSubmitConfirm && !isLocked && (
+        <div className="modal-backdrop" onClick={() => !submitting && setShowSubmitConfirm(false)}>
+          <div className="action-modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "520px" }}>
+            <div className="action-modal-header">
+              <div className="action-modal-title-group">
+                <div className="action-modal-icon-badge">
+                  <ShieldCheck size={22} />
+                </div>
+                <div>
+                  <h3 className="action-modal-title">
+                    {isReopened ? "Confirm Appraisal Resubmission" : "Confirm Appraisal Submission"}
+                  </h3>
+                  <div className="action-modal-subtitle">Submission Lock Confirmation</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="action-modal-close"
+                disabled={submitting}
+                onClick={() => setShowSubmitConfirm(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="action-modal-body">
+              <p style={{ margin: "0 0 0.75rem 0", fontSize: "0.95rem", lineHeight: 1.55 }}>
+                Once submitted, you cannot modify your responses unless an authorized administrator reopens your appraisal. Are you sure you want to submit?
+              </p>
+              <div style={{ fontSize: "0.85rem", color: "var(--text-secondary)", background: "var(--bg-secondary)", padding: "0.75rem 1rem", borderRadius: "8px", border: "1px solid var(--border-color)" }}>
+                <strong>Calculated Academic Performance Index (API):</strong> {Number(displayedApiScore || 0).toFixed(2)}
+              </div>
+            </div>
+
+            <div className="action-modal-footer">
+              <button
+                type="button"
+                className="btn-modal-cancel"
+                disabled={submitting}
+                onClick={() => setShowSubmitConfirm(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-submit-pdf"
+                disabled={submitting}
+                onClick={confirmAndSubmitAppraisal}
+              >
+                <Send size={16} />
+                {submitting ? "Submitting…" : "Yes, Submit Appraisal"}
+              </button>
+            </div>
           </div>
         </div>
       )}

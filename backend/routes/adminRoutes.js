@@ -11,7 +11,7 @@ const upload = multer({
 const router = express.Router();
 
 router.post("/admin/clear-faculty-data", requireAuth("admin"), adminController.clearFacultyData);
-router.post("/admin/reset-submission", requireAuth("admin"), adminController.resetSubmission);
+router.post("/admin/reset-submission", requireAuth("admin", "vadmin"), adminController.resetSubmission);
 router.post("/admin/reset-all-submissions", requireAuth("admin"), adminController.resetAllSubmissions);
 router.post("/admin/reset-password", requireAuth("admin"), adminController.resetPassword);
 router.post("/admin/send-report", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.sendReport);

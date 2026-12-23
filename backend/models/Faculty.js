@@ -13,10 +13,35 @@ export async function findFacultyByUsername(username) {
   return faculties.length > 0 ? faculties[0] : null;
 }
 
-export async function getAllFaculty() {
+export async function getAllFaculty(appraisalCycle = process.env.APPRAISAL_CYCLE || "2025-26") {
   const db = await getDbPool();
   const [rows] = await db.query(
-    "SELECT username, name, department, designation, role, email, phone FROM faculty ORDER BY name ASC"
+    `SELECT f.username, f.name, f.department, f.designation, f.role, f.email, f.phone,
+            COALESCE(acs.status,
+              CASE
+                WHEN s.submission_status IN ('Submitted', 'Reopened', 'Resubmitted', 'Not Submitted') THEN s.submission_status
+                WHEN s.is_submitted = 1 THEN 'Submitted'
+                ELSE 'Not Submitted'
+              END
+            ) AS submissionStatus,
+            COALESCE(acs.submitted_at, s.submitted_at, '') AS submittedAt,
+            COALESCE(acs.reopened_at, s.reopened_at, '') AS reopenedAt,
+            COALESCE(acs.reopened_by, s.reopened_by, '') AS reopenedBy,
+            COALESCE(acs.reopen_reason, s.reopen_reason, '') AS reopenReason,
+            COALESCE(acs.resubmitted_at, s.resubmitted_at, '') AS resubmittedAt,
+            COALESCE(acs.reopen_count, s.reopen_count, 0) AS reopenCount,
+            COALESCE(s.is_verified, 0) AS isVerified
+     FROM faculty f
+     LEFT JOIN appraisal_cycle_status acs
+       ON acs.username = f.username AND acs.appraisal_cycle = ?
+     LEFT JOIN submissions s
+       ON s.id = (
+         SELECT s2.id FROM submissions s2
+         WHERE s2.username = f.username AND COALESCE(NULLIF(s2.appraisal_cycle, ''), '2025-26') = ?
+         ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
+       )
+     ORDER BY f.name ASC`,
+    [appraisalCycle, appraisalCycle]
   );
   return rows;
 }
@@ -208,4 +233,15 @@ export async function saveAcademicDetails(staffId, details) {
       payload
     );
   }
+
+  const cycle = process.env.APPRAISAL_CYCLE || "2025-26";
+  const tutorshipVal = String(details.tutorship || "").trim();
+  await db.query(
+    `INSERT INTO appraisal_cycle_status (username, appraisal_cycle, status, tutorship, updated_at)
+     VALUES (?, ?, 'Not Submitted', ?, ?)
+     ON DUPLICATE KEY UPDATE
+       tutorship = CASE WHEN ? != '' THEN ? ELSE tutorship END,
+       updated_at = VALUES(updated_at)`,
+    [staffId, cycle, tutorshipVal, updatedAt, tutorshipVal, tutorshipVal]
+  );
 }

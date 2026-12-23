@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { ShieldCheck, CheckCircle2, Save, FileText, ArrowLeft, X, ChevronDown, ChevronUp } from "lucide-react";
+import { ShieldCheck, CheckCircle2, Save, FileText, ArrowLeft, X, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import { useNotification } from "../../context/NotificationContext";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../utils/api";
 import StaffQuestionCard from "../staff/StaffQuestionCard";
 import FacultyDetailsForm, { EMPTY_FACULTY_DETAILS } from "../staff/FacultyDetailsForm";
 import { groupAppraisalQuestions } from "../../utils/questionGrouping";
+import { designationLabel } from "../../utils/storage";
 
 export default function DeanVerificationTab() {
   const { showNotification } = useNotification();
@@ -20,6 +21,9 @@ export default function DeanVerificationTab() {
   const [savingResponses, setSavingResponses] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
+  const [reopenTarget, setReopenTarget] = useState(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopening, setReopening] = useState(false);
 
   const [appraisalData, setAppraisalData] = useState(null);
   const [details, setDetails] = useState(EMPTY_FACULTY_DETAILS);
@@ -161,7 +165,7 @@ export default function DeanVerificationTab() {
   }
 
   function handleOptionChange(questionId, optionId) {
-    if (appraisalData?.isVerified) return;
+    if (appraisalData?.isVerified && !appraisalData?.needsReview) return;
     setAnswers((prev) => ({
       ...prev,
       [questionId]: {
@@ -173,7 +177,7 @@ export default function DeanVerificationTab() {
   }
 
   function handleEvidenceChange(questionId, evidence) {
-    if (appraisalData?.isVerified) return;
+    if (appraisalData?.isVerified && !appraisalData?.needsReview) return;
     setAnswers((prev) => ({
       ...prev,
       [questionId]: {
@@ -214,7 +218,7 @@ export default function DeanVerificationTab() {
   const grouped = useMemo(() => groupAppraisalQuestions(appraisalData?.questions || []), [appraisalData?.questions]);
 
   async function handleSaveChanges() {
-    if (!selectedStaff || appraisalData?.isVerified) return;
+    if (!selectedStaff || (appraisalData?.isVerified && !appraisalData?.needsReview)) return;
     setSavingResponses(true);
     try {
       const formattedAnswers = Object.values(answers);
@@ -230,7 +234,7 @@ export default function DeanVerificationTab() {
   }
 
   async function handleConfirmVerify() {
-    if (!selectedStaff || appraisalData?.isVerified) return;
+    if (!selectedStaff || (appraisalData?.isVerified && !appraisalData?.needsReview)) return;
     setVerifying(true);
     try {
       const formattedAnswers = Object.values(answers);
@@ -247,8 +251,37 @@ export default function DeanVerificationTab() {
     }
   }
 
+  async function handleConfirmReopen() {
+    if (!reopenTarget) return;
+    const reason = reopenReason.trim();
+    if (!reason) {
+      showNotification("Please enter a reason for reopening this appraisal.", "error");
+      return;
+    }
+    setReopening(true);
+    try {
+      await api.reopenAppraisal(reopenTarget.username, reason);
+      showNotification(`Appraisal for ${reopenTarget.name || reopenTarget.username} reopened successfully.`, "success");
+      const reopenedUsername = reopenTarget.username;
+      setReopenTarget(null);
+      setReopenReason("");
+      await loadFacultyList(selectedDept);
+      if (selectedStaff === reopenedUsername) {
+        setSelectedStaff(null);
+        setAppraisalData(null);
+      }
+    } catch (err) {
+      showNotification(err.message || "Failed to reopen appraisal.", "error");
+    } finally {
+      setReopening(false);
+    }
+  }
+
   const acad = appraisalData?.academicDetails || details || {};
   const isVerified = Boolean(appraisalData?.isVerified);
+  const isVerifiedLocked = isVerified && !appraisalData?.needsReview;
+  const viewSubmissionStatus = appraisalData?.submission?.submissionStatus || (appraisalData?.submission?.isSubmitted ? "Submitted" : "Not Submitted");
+  const canReopenSelected = viewSubmissionStatus === "Submitted" || viewSubmissionStatus === "Resubmitted";
 
   // Helper to find current selected department object or code
   const currentDeptObj = departments.find((d) => (d.code || d.short_code) === selectedDept || d.name === selectedDept);
@@ -257,7 +290,7 @@ export default function DeanVerificationTab() {
 
   // Verifier display string matching user reference (e.g. Dr.Prasanna Venkateshan, Asso. Prof/ECE)
   const verifierDisplayName = session
-    ? `${session.name || session.username}${session.designation ? `, ${session.designation}` : ""}${session.department ? `/${session.department}` : ""}`
+    ? `${session.name || session.username}${session.designation ? `, ${designationLabel(session.designation)}` : ""}${session.department ? `/${session.department}` : ""}`
     : "Dean / VAdmin";
 
   return (
@@ -325,92 +358,146 @@ export default function DeanVerificationTab() {
                   {facultyList.map((f) => {
                     const verified = f.is_verified === 1 || f.verification_status === "VERIFIED";
                     const isSubmitted = Boolean(f.self_submitted);
+                    const subStatus = f.submission_status || (isSubmitted ? "Submitted" : "Not Submitted");
+                    const canReopenRow = f.role !== "admin" && (subStatus === "Submitted" || subStatus === "Resubmitted" || isSubmitted);
 
                     return (
                       <tr key={f.username} style={{ borderBottom: "1px solid var(--border-color)" }}>
                         <td style={{ padding: "1rem", fontWeight: "600" }}>{f.username}</td>
                         <td style={{ padding: "1rem", fontWeight: "600" }}>{f.name}</td>
-                        <td style={{ padding: "1rem", color: "var(--text-secondary)" }}>{f.designation}</td>
+                        <td style={{ padding: "1rem", color: "var(--text-secondary)" }}>{designationLabel(f.designation)}</td>
                         <td style={{ padding: "1rem", textAlign: "center" }}>
-                          {verified ? (
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "0.3rem",
-                                background: "rgba(16, 185, 129, 0.15)",
-                                color: "#10b981",
-                                padding: "0.25rem 0.65rem",
-                                borderRadius: "12px",
-                                fontSize: "0.78rem",
-                                fontWeight: "700",
-                              }}
-                            >
-                              <CheckCircle2 size={14} /> VERIFIED
-                            </span>
-                          ) : isSubmitted ? (
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "0.3rem",
-                                background: "rgba(245, 158, 11, 0.15)",
-                                color: "#d97706",
-                                padding: "0.25rem 0.65rem",
-                                borderRadius: "12px",
-                                fontSize: "0.78rem",
-                                fontWeight: "600",
-                              }}
-                            >
-                              Submitted (Pending)
-                            </span>
-                          ) : (
-                            <span
-                              style={{
-                                background: "rgba(107, 114, 128, 0.12)",
-                                color: "var(--text-secondary)",
-                                padding: "0.25rem 0.65rem",
-                                borderRadius: "12px",
-                                fontSize: "0.78rem",
-                              }}
-                            >
-                              Not Submitted
-                            </span>
-                          )}
+                          <div style={{ display: "inline-flex", flexWrap: "wrap", gap: "0.35rem", justifyContent: "center" }}>
+                            {verified ? (
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "0.3rem",
+                                  background: "rgba(16, 185, 129, 0.15)",
+                                  color: "#10b981",
+                                  padding: "0.25rem 0.65rem",
+                                  borderRadius: "12px",
+                                  fontSize: "0.78rem",
+                                  fontWeight: "700",
+                                }}
+                              >
+                                <CheckCircle2 size={14} /> VERIFIED
+                              </span>
+                            ) : subStatus === "Reopened" ? (
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "0.3rem",
+                                  background: "rgba(245, 158, 11, 0.16)",
+                                  color: "#b45309",
+                                  padding: "0.25rem 0.65rem",
+                                  borderRadius: "12px",
+                                  fontSize: "0.78rem",
+                                  fontWeight: "700",
+                                }}
+                              >
+                                Reopened
+                              </span>
+                            ) : isSubmitted ? (
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "0.3rem",
+                                  background: "rgba(245, 158, 11, 0.15)",
+                                  color: "#d97706",
+                                  padding: "0.25rem 0.65rem",
+                                  borderRadius: "12px",
+                                  fontSize: "0.78rem",
+                                  fontWeight: "600",
+                                }}
+                              >
+                                {subStatus}
+                              </span>
+                            ) : (
+                              <span
+                                style={{
+                                  background: "rgba(107, 114, 128, 0.12)",
+                                  color: "var(--text-secondary)",
+                                  padding: "0.25rem 0.65rem",
+                                  borderRadius: "12px",
+                                  fontSize: "0.78rem",
+                                }}
+                              >
+                                Not Submitted
+                              </span>
+                            )}
+                            {Boolean(f.needs_review) && (
+                              <span
+                                style={{
+                                  background: "rgba(239, 68, 68, 0.12)",
+                                  color: "#dc2626",
+                                  padding: "0.25rem 0.55rem",
+                                  borderRadius: "12px",
+                                  fontSize: "0.74rem",
+                                  fontWeight: "700",
+                                }}
+                              >
+                                Needs Review
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td style={{ padding: "1rem", textAlign: "right" }}>
-                          <button
-                            type="button"
-                            disabled={!isSubmitted && !verified}
-                            title={!isSubmitted && !verified ? "Faculty has not submitted self-appraisal yet" : ""}
-                            style={{
-                              background: verified ? "#10b981" : isSubmitted ? "#3b82f6" : "var(--bg-secondary)",
-                              color: verified || isSubmitted ? "#ffffff" : "var(--text-secondary)",
-                              border: "none",
-                              padding: "0.45rem 1.1rem",
-                              borderRadius: "6px",
-                              fontWeight: "600",
-                              fontSize: "0.85rem",
-                              cursor: isSubmitted || verified ? "pointer" : "not-allowed",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "0.35rem",
-                              opacity: !isSubmitted && !verified ? 0.6 : 1,
-                              transition: "all 0.15s ease",
-                              boxShadow: verified ? "0 2px 6px rgba(16, 185, 129, 0.25)" : isSubmitted ? "0 2px 6px rgba(59, 130, 246, 0.3)" : "none",
-                            }}
-                            onClick={() => (isSubmitted || verified) && handleSelectFaculty(f.username)}
-                          >
-                            {verified ? (
-                              <>
-                                <CheckCircle2 size={15} /> Verified
-                              </>
-                            ) : isSubmitted ? (
-                              "Verify"
-                            ) : (
-                              "Not Submitted"
+                          <div style={{ display: "inline-flex", gap: "0.5rem", alignItems: "center" }}>
+                            {canReopenRow && (
+                              <button
+                                type="button"
+                                className="btn-outline-pdf"
+                                onClick={() => { setReopenTarget(f); setReopenReason(""); }}
+                                style={{
+                                  padding: "0.4rem 0.85rem",
+                                  fontSize: "0.82rem",
+                                  borderColor: "#f59e0b",
+                                  color: "#b45309",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "0.3rem",
+                                }}
+                              >
+                                <RotateCcw size={14} /> Reopen Appraisal
+                              </button>
                             )}
-                          </button>
+                            <button
+                              type="button"
+                              disabled={!isSubmitted && !verified}
+                              title={!isSubmitted && !verified ? "Faculty has not submitted self-appraisal yet" : ""}
+                              style={{
+                                background: verified ? "#10b981" : isSubmitted ? "#3b82f6" : "var(--bg-secondary)",
+                                color: verified || isSubmitted ? "#ffffff" : "var(--text-secondary)",
+                                border: "none",
+                                padding: "0.45rem 1.1rem",
+                                borderRadius: "6px",
+                                fontWeight: "600",
+                                fontSize: "0.85rem",
+                                cursor: isSubmitted || verified ? "pointer" : "not-allowed",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "0.35rem",
+                                opacity: !isSubmitted && !verified ? 0.6 : 1,
+                                transition: "all 0.15s ease",
+                                boxShadow: verified ? "0 2px 6px rgba(16, 185, 129, 0.25)" : isSubmitted ? "0 2px 6px rgba(59, 130, 246, 0.3)" : "none",
+                              }}
+                              onClick={() => (isSubmitted || verified) && handleSelectFaculty(f.username)}
+                            >
+                              {verified ? (
+                                <>
+                                  <CheckCircle2 size={15} /> Verified
+                                </>
+                              ) : isSubmitted ? (
+                                "Verify"
+                              ) : (
+                                subStatus
+                              )}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -426,7 +513,7 @@ export default function DeanVerificationTab() {
       {selectedStaff && (
         <div>
           {/* Back Navigation & Status Bar */}
-          <div style={{ marginBottom: "1rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ marginBottom: "1rem", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
             <button
               type="button"
               className="btn-outline-pdf"
@@ -439,24 +526,59 @@ export default function DeanVerificationTab() {
               <ArrowLeft size={16} /> Back to Faculty List
             </button>
 
-            {isVerified && (
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.4rem",
-                  background: "#10b981",
-                  color: "#ffffff",
-                  padding: "0.4rem 1.1rem",
-                  borderRadius: "20px",
-                  fontWeight: "700",
-                  fontSize: "0.88rem",
-                }}
-              >
-                <CheckCircle2 size={16} /> VERIFIED BY {appraisalData?.verifiedBy || verifierDisplayName}
-              </span>
-            )}
+            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+              {canReopenSelected && appraisalData?.faculty && (
+                <button
+                  type="button"
+                  className="btn-outline-pdf"
+                  onClick={() => { setReopenTarget(appraisalData.faculty); setReopenReason(""); }}
+                  style={{
+                    borderColor: "#f59e0b",
+                    color: "#b45309",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.35rem",
+                    fontWeight: "600",
+                  }}
+                >
+                  <RotateCcw size={15} /> Reopen Appraisal
+                </button>
+              )}
+
+              {isVerified && (
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.4rem",
+                    background: "#10b981",
+                    color: "#ffffff",
+                    padding: "0.4rem 1.1rem",
+                    borderRadius: "20px",
+                    fontWeight: "700",
+                    fontSize: "0.88rem",
+                  }}
+                >
+                  <CheckCircle2 size={16} /> VERIFIED BY {appraisalData?.verifiedBy || verifierDisplayName}
+                </span>
+              )}
+            </div>
           </div>
+
+          {appraisalData?.needsReview && (
+            <div
+              style={{
+                padding: "0.85rem 1.1rem",
+                marginBottom: "1rem",
+                borderRadius: "8px",
+                background: "rgba(245, 158, 11, 0.12)",
+                borderLeft: "4px solid #f59e0b",
+                fontSize: "0.88rem",
+              }}
+            >
+              <strong>Review Requested:</strong> {appraisalData.reviewFlagReason || "This appraisal was reopened or resubmitted. Previous verification details were preserved; please review and re-verify."}
+            </div>
+          )}
 
           {loadingDetails && (
             <div className="card details-card" style={{ padding: "3rem", textAlign: "center" }}>
@@ -514,7 +636,7 @@ export default function DeanVerificationTab() {
                                       answer={answers[q.id] || { optionId: "", evidence: "" }}
                                       onSelectChange={handleOptionChange}
                                       onEvidenceChange={handleEvidenceChange}
-                                      disabled={isVerified}
+                                      disabled={isVerifiedLocked}
                                     />
                                   );
                                 })}
@@ -533,10 +655,15 @@ export default function DeanVerificationTab() {
                 <textarea
                   className="input-styled"
                   rows={4}
-                  value={acad.achievements || "No additional achievements reported."}
+                  value={
+                    appraisalData?.submission?.additionalAchievements ||
+                    appraisalData?.submission?.details?.additionalAchievements ||
+                    acad.achievements ||
+                    "No additional achievements reported."
+                  }
                   disabled
                   readOnly
-                  style={{ width: "100%", background: "var(--bg-secondary)", resize: "none" }}
+                  style={{ width: "100%", background: "var(--bg-secondary)", resize: "vertical", overflowY: "auto" }}
                 />
               </div>
 
@@ -548,8 +675,8 @@ export default function DeanVerificationTab() {
                   rows={3}
                   value={verificationRemarks}
                   onChange={(e) => setVerificationRemarks(e.target.value)}
-                  disabled={isVerified}
-                  readOnly={isVerified}
+                  disabled={isVerifiedLocked}
+                  readOnly={isVerifiedLocked}
                   placeholder="Enter your remarks here..."
                   style={{ width: "100%" }}
                 />
@@ -588,7 +715,7 @@ export default function DeanVerificationTab() {
                 </div>
 
                 <div>
-                  {!isVerified ? (
+                  {!isVerifiedLocked ? (
                     <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
                       <button
                         type="button"
@@ -617,7 +744,7 @@ export default function DeanVerificationTab() {
                           boxShadow: "0 2px 8px rgba(16, 185, 129, 0.3)",
                         }}
                       >
-                        <ShieldCheck size={18} /> Verify Now
+                        <ShieldCheck size={18} /> {appraisalData?.needsReview ? "Re-Verify Now" : "Verify Now"}
                       </button>
                     </div>
                   ) : (
@@ -700,6 +827,59 @@ export default function DeanVerificationTab() {
                 style={{ background: "#10b981", borderColor: "#10b981", display: "inline-flex", alignItems: "center", gap: "0.5rem" }}
               >
                 <ShieldCheck size={18} /> {verifying ? "Verifying..." : "Confirm & Verify Appraisal"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* REOPEN APPRAISAL CONFIRMATION MODAL */}
+      {reopenTarget && (
+        <div className="modal-backdrop" onClick={() => !reopening && setReopenTarget(null)}>
+          <div className="card" style={{ width: "100%", maxWidth: "520px", padding: "1.75rem", borderRadius: "12px" }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.1rem", borderBottom: "1px solid var(--border-color)", paddingBottom: "0.75rem" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                <RotateCcw size={22} style={{ color: "#d97706" }} />
+                <h3 style={{ margin: 0, fontSize: "1.2rem", fontWeight: "700" }}>Reopen Faculty Appraisal</h3>
+              </div>
+              <button
+                type="button"
+                disabled={reopening}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-secondary)" }}
+                onClick={() => setReopenTarget(null)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <p style={{ margin: "0 0 0.85rem 0", fontSize: "0.92rem", lineHeight: 1.5 }}>
+              Are you sure you want to reopen the appraisal for <strong>{reopenTarget.name || reopenTarget.username}</strong> ({reopenTarget.username})? Existing faculty responses and evaluations will be preserved, and evaluations will be flagged for review.
+            </p>
+
+            <div className="field-group" style={{ marginBottom: "1.25rem" }}>
+              <label style={{ fontWeight: "600", fontSize: "0.9rem" }}>Reason for Reopening *</label>
+              <textarea
+                className="input-styled"
+                rows={3}
+                required
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                placeholder="Enter official reason for reopening this appraisal..."
+                style={{ width: "100%", marginTop: "0.35rem" }}
+              />
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem", justifyContent: "flex-end" }}>
+              <button type="button" className="btn-outline-pdf" disabled={reopening} onClick={() => setReopenTarget(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-warning-solid"
+                disabled={reopening || !reopenReason.trim()}
+                onClick={handleConfirmReopen}
+                style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}
+              >
+                <RotateCcw size={16} /> {reopening ? "Reopening…" : "Confirm Reopen Appraisal"}
               </button>
             </div>
           </div>

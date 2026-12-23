@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { UserCheck, Save, Send } from "lucide-react";
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
+import { designationLabel } from "../../utils/storage";
 
 export default function ReviewerEvaluationTab() {
   const { showNotification } = useNotification();
@@ -113,7 +114,8 @@ export default function ReviewerEvaluationTab() {
                 >
                   <div style={{ fontWeight: "600" }}>{f.name}</div>
                   <div style={{ fontSize: "0.75rem", opacity: 0.85 }}>
-                    {f.designation} • {f.reviewer_submitted ? "Reviewed" : "Pending"}
+                    {designationLabel(f.designation)} • {f.reviewer_submitted ? "Reviewed" : "Pending"}
+                    {f.reviewer_needs_review ? " • Needs Review" : ""}
                   </div>
                 </button>
               ))}
@@ -135,7 +137,7 @@ export default function ReviewerEvaluationTab() {
                 <div>
                   <h3 style={{ margin: 0 }}>Reviewer Evaluation for {combinedData.faculty.name}</h3>
                   <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.85rem", color: "var(--text-secondary)" }}>
-                    {combinedData.faculty.department} | {combinedData.faculty.designation} | Staff ID: {combinedData.faculty.username}
+                    {combinedData.faculty.department} | {designationLabel(combinedData.faculty.designation)} | Staff ID: {combinedData.faculty.username}
                   </p>
                 </div>
                 {combinedData.selfAppraisal && (
@@ -146,6 +148,21 @@ export default function ReviewerEvaluationTab() {
               </div>
 
               {/* Evaluation Fields */}
+              {Boolean(combinedData.reviewerEvaluation?.needs_review) && (
+                <div
+                  style={{
+                    padding: "0.75rem 1rem",
+                    marginBottom: "1rem",
+                    borderRadius: "8px",
+                    background: "rgba(245, 158, 11, 0.12)",
+                    borderLeft: "4px solid #f59e0b",
+                    fontSize: "0.86rem",
+                  }}
+                >
+                  <strong>Review Requested:</strong> {combinedData.reviewerEvaluation.review_flag_reason || "Self-appraisal was reopened/resubmitted. Existing Reviewer evaluation was preserved; please review."}
+                </div>
+              )}
+
               <div className="faculty-details-grid" style={{ gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.5rem" }}>
                 <div className="field-group">
                   <label>R1: Academic Audit & Course File Review (1-10)</label>

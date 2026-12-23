@@ -68,11 +68,27 @@ export const api = {
   getQuestionsAssigned: (staffId) => request(`/api/questions/assigned/${encodeURIComponent(staffId)}`),
 
   // Appraisal Submissions & Drafts
-  saveAppraisalDraft: (answers, details) =>
-    request("/api/appraisal/draft", { method: "POST", body: { answers, details } }),
-  getAppraisalDraft: () => request("/api/appraisal/draft"),
-  submitAppraisal: (answers, details) =>
-    request("/api/appraisal/submit", { method: "POST", body: { answers, details } }),
+  getAppraisalCycles: () => request("/api/appraisal/cycles"),
+  saveAppraisalDraft: (answers, details, appraisalCycle, additionalAchievements) =>
+    request("/api/appraisal/draft", {
+      method: "POST",
+      body: { answers, details, appraisalCycle, additionalAchievements },
+    }),
+  getAppraisalDraft: (cycle) =>
+    request(cycle ? `/api/appraisal/draft?cycle=${encodeURIComponent(cycle)}` : "/api/appraisal/draft"),
+  getAppraisalStatus: (username, cycle) => {
+    const base = username ? `/api/appraisal/status/${encodeURIComponent(username)}` : "/api/appraisal/status";
+    return request(cycle ? `${base}?cycle=${encodeURIComponent(cycle)}` : base);
+  },
+  reopenAppraisal: (username, reason, appraisalCycle) =>
+    request("/api/appraisal/reopen", { method: "POST", body: { username, reason, appraisalCycle } }),
+  getSubmissionAudit: (username) =>
+    request(`/api/appraisal/audit/${encodeURIComponent(username)}`),
+  submitAppraisal: (answers, details, appraisalCycle, additionalAchievements) =>
+    request("/api/appraisal/submit", {
+      method: "POST",
+      body: { answers, details, appraisalCycle, additionalAchievements },
+    }),
   getAppraisal: (staffId) => request(`/api/appraisal/${encodeURIComponent(staffId)}`),
   getMySubmissions: () => request("/api/submissions"),
   getAppraisalSubmissions: (staffId) =>
@@ -80,12 +96,24 @@ export const api = {
   getCombinedAppraisal: (staffId) => request(`/api/faculty/combined-appraisal/${encodeURIComponent(staffId)}`),
 
   // HOD Evaluation
-  getHodFacultyList: (department) =>
-    request(`/api/hod/faculty-list${department ? `?department=${encodeURIComponent(department)}` : ""}`),
+  getHodCycles: () => request("/api/hod/cycles"),
+  getHodFacultyList: (department, cycle) => {
+    const params = new URLSearchParams();
+    if (department) params.set("department", department);
+    if (cycle) params.set("cycle", cycle);
+    const qs = params.toString();
+    return request(`/api/hod/faculty-list${qs ? `?${qs}` : ""}`);
+  },
   getHodFacultyAppraisal: (username) => request(`/api/hod/faculty-appraisal/${encodeURIComponent(username)}`),
-  getHodQuestionsForFaculty: (username) => request(`/api/hod/questions/${encodeURIComponent(username)}`),
+  getHodQuestionsForFaculty: (username, cycle) => {
+    const qs = cycle ? `?cycle=${encodeURIComponent(cycle)}` : "";
+    return request(`/api/hod/questions/${encodeURIComponent(username)}${qs}`);
+  },
   saveHodEvaluation: (data) => request("/api/hod/evaluation", { method: "POST", body: data }),
-  getHodEvaluation: (username) => request(`/api/hod/evaluation/${encodeURIComponent(username)}`),
+  getHodEvaluation: (username, cycle) => {
+    const qs = cycle ? `?cycle=${encodeURIComponent(cycle)}` : "";
+    return request(`/api/hod/evaluation/${encodeURIComponent(username)}${qs}`);
+  },
 
   // Principal Evaluation
   getPrincipalFacultyList: (dept) => request(`/api/principal/faculty-list/${encodeURIComponent(dept)}`),
@@ -114,7 +142,7 @@ export const api = {
   getDepartmentAppraisalReport: () => request("/api/department-appraisal/reports/summary"),
 
   // Admin Tools
-  resetSubmission: (username) => request("/api/admin/reset-submission", { method: "POST", body: { username } }),
+  resetSubmission: (username, reason) => request("/api/admin/reset-submission", { method: "POST", body: { username, reason } }),
   resetAllSubmissions: () => request("/api/admin/reset-all-submissions", { method: "POST" }),
   resetPassword: (username, newPassword, resetAll = false) =>
     request("/api/admin/reset-password", { method: "POST", body: { username, newPassword, resetAll } }),

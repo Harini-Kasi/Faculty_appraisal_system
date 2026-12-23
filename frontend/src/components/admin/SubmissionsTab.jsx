@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, useRef } from "react";
-import { Search, X, UserCheck, UserX, FileText, Award, Building2, BarChart2 } from "lucide-react";
+import { Search, X, UserCheck, UserX, FileText, Award, Building2, RotateCcw } from "lucide-react";
 import SubmissionCard from "../SubmissionCard";
 import { ANALYTICS_DEPARTMENTS, DESIGNATIONS } from "../../utils/constants";
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
 
-export default function SubmissionsTab({ refreshKey }) {
+export default function SubmissionsTab({ refreshKey, canReopen = false }) {
   const { showNotification } = useNotification();
   const [deptFilter, setDeptFilter] = useState("");
   const [desigFilter, setDesigFilter] = useState("");
@@ -14,6 +14,10 @@ export default function SubmissionsTab({ refreshKey }) {
   const [staffList, setStaffList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [reopenTarget, setReopenTarget] = useState(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopening, setReopening] = useState(false);
+  const [localRefresh, setLocalRefresh] = useState(0);
   const searchContainerRef = useRef(null);
 
   useEffect(() => {
@@ -39,7 +43,28 @@ export default function SubmissionsTab({ refreshKey }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deptFilter, desigFilter, refreshKey]);
+  }, [deptFilter, desigFilter, refreshKey, localRefresh]);
+
+  async function handleConfirmReopen() {
+    if (!reopenTarget) return;
+    const reason = reopenReason.trim();
+    if (!reason) {
+      showNotification("Please provide a reason for reopening the appraisal.", "error");
+      return;
+    }
+    setReopening(true);
+    try {
+      await api.reopenAppraisal(reopenTarget.username, reason);
+      showNotification(`Appraisal reopened for ${reopenTarget.staffName || reopenTarget.username}.`, "success");
+      setReopenTarget(null);
+      setReopenReason("");
+      setLocalRefresh((k) => k + 1);
+    } catch (err) {
+      showNotification(err.message || "Failed to reopen appraisal.", "error");
+    } finally {
+      setReopening(false);
+    }
+  }
 
   useEffect(() => {
     function handleClickOutside(event) {
@@ -312,9 +337,64 @@ export default function SubmissionsTab({ refreshKey }) {
         )}
         {!loading &&
           filteredSubmissions.map((sub) => (
-            <SubmissionCard key={sub.id} submission={sub} showReportButton />
+            <SubmissionCard
+              key={sub.id}
+              submission={sub}
+              showReportButton
+              canReopen={canReopen}
+              onReopen={(s) => { setReopenTarget(s); setReopenReason(""); }}
+            />
           ))}
       </div>
+
+      {reopenTarget && canReopen && (
+        <div className="modal-backdrop" onClick={() => !reopening && setReopenTarget(null)}>
+          <div className="action-modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "520px" }}>
+            <div className="action-modal-header info">
+              <div className="action-modal-title-group">
+                <div className="action-modal-icon-badge">
+                  <RotateCcw size={22} />
+                </div>
+                <div>
+                  <h3 className="action-modal-title">Reopen Appraisal</h3>
+                  <div className="action-modal-subtitle">
+                    {reopenTarget.staffName} ({reopenTarget.username})
+                  </div>
+                </div>
+              </div>
+              <button type="button" className="action-modal-close" disabled={reopening} onClick={() => setReopenTarget(null)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="action-modal-body">
+              <p style={{ margin: "0 0 0.75rem 0", fontSize: "0.9rem" }}>
+                Are you sure you want to reopen the submitted appraisal for <strong>{reopenTarget.staffName}</strong>? Existing submitted responses will remain intact so the faculty member can edit and resubmit.
+              </p>
+              <div className="action-modal-field">
+                <label className="action-modal-label">Reason for Reopening *</label>
+                <textarea
+                  className="input-styled"
+                  rows={3}
+                  required
+                  placeholder="Enter reason for reopening..."
+                  value={reopenReason}
+                  onChange={(e) => setReopenReason(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="action-modal-footer">
+              <button type="button" className="btn-modal-cancel" disabled={reopening} onClick={() => setReopenTarget(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn-warning-solid" disabled={reopening || !reopenReason.trim()} onClick={handleConfirmReopen}>
+                <RotateCcw size={16} /> {reopening ? "Reopening…" : "Confirm Reopen Appraisal"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

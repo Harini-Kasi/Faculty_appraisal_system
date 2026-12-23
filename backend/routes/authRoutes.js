@@ -10,3 +10,5 @@ router.get("/me", requireAuth(), authController.me);
 router.post("/auth/change-password", requireAuth(), authController.changePassword);
 
 export default router;
+
+

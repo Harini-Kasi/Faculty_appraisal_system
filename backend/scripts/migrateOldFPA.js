@@ -9,54 +9,70 @@ function numVal(val, defaultVal = 0) {
 }
 
 function parseSqlInserts(sqlContent, tableName) {
-  const regex = new RegExp(`INSERT INTO \`${tableName}\` VALUES\\s*([\\s\\S]*?);`, "gi");
-  const matches = [];
-  let match;
-  while ((match = regex.exec(sqlContent)) !== null) {
-    matches.push(match[1]);
-  }
-  if (matches.length === 0) return [];
-
-  const fullValuesStr = matches.join(",");
+  const marker = `INSERT INTO \`${tableName}\` VALUES`;
   const rows = [];
-  
-  let inTuple = false;
-  let inString = false;
-  let currentVal = "";
-  let tupleVals = [];
+  let searchFrom = 0;
 
-  for (let i = 0; i < fullValuesStr.length; i++) {
-    const char = fullValuesStr[i];
-    const prevChar = i > 0 ? fullValuesStr[i - 1] : "";
+  while (true) {
+    const startIdx = sqlContent.indexOf(marker, searchFrom);
+    if (startIdx === -1) break;
 
-    if (!inTuple && char === "(") {
-      inTuple = true;
-      tupleVals = [];
-      currentVal = "";
-      continue;
-    }
+    let i = startIdx + marker.length;
+    let inTuple = false;
+    let inString = false;
+    let currentVal = "";
+    let tupleVals = [];
 
-    if (inTuple && !inString && char === ")") {
-      tupleVals.push(currentVal.trim());
-      rows.push(tupleVals);
-      inTuple = false;
-      continue;
-    }
+    for (; i < sqlContent.length; i++) {
+      const char = sqlContent[i];
+      const prevChar = i > 0 ? sqlContent[i - 1] : "";
 
-    if (inTuple) {
-      if (char === "'" && prevChar !== "\\") {
-        inString = !inString;
-        continue;
+      // Count consecutive backslashes to handle escaped quotes accurately (e.g. \\')
+      let backslashCount = 0;
+      if (char === "'" && inString) {
+        for (let b = i - 1; b >= 0 && sqlContent[b] === "\\"; b--) {
+          backslashCount++;
+        }
+      }
+      const isEscapedQuote = char === "'" && (backslashCount % 2 === 1);
+
+      if (!inTuple && !inString && char === ";") {
+        i++;
+        break;
       }
 
-      if (char === "," && !inString) {
-        tupleVals.push(currentVal.trim());
+      if (!inTuple && !inString && char === "(") {
+        inTuple = true;
+        tupleVals = [];
         currentVal = "";
         continue;
       }
 
-      currentVal += char;
+      if (inTuple && !inString && char === ")") {
+        tupleVals.push(currentVal.trim());
+        rows.push(tupleVals);
+        inTuple = false;
+        continue;
+      }
+
+      if (inTuple) {
+        if (char === "'" && !isEscapedQuote) {
+          inString = !inString;
+          currentVal += char;
+          continue;
+        }
+
+        if (char === "," && !inString) {
+          tupleVals.push(currentVal.trim());
+          currentVal = "";
+          continue;
+        }
+
+        currentVal += char;
+      }
     }
+
+    searchFrom = i;
   }
 
   return rows.map((row) =>
@@ -76,9 +92,13 @@ export async function runMigration() {
   console.log("🚀 STARTING OLD FPA DATA MIGRATION TO fpa_db");
   console.log("========================================================\n");
 
-  const sqlDumpPath = "C:/Users/harin/Downloads/Fpas21092026.sql";
-  if (!fs.existsSync(sqlDumpPath)) {
-    console.error("❌ SQL Dump file not found at:", sqlDumpPath);
+  const candidatePaths = [
+    "C:/Users/USER/Downloads/FPA-Existing-info/Fpas21092026.sql",
+    "C:/Users/harin/Downloads/Fpas21092026.sql",
+  ];
+  const sqlDumpPath = candidatePaths.find((p) => fs.existsSync(p));
+  if (!sqlDumpPath) {
+    console.error("❌ SQL Dump file not found in any expected path:", candidatePaths);
     return;
   }
 
@@ -129,17 +149,19 @@ export async function runMigration() {
     else if (oldFormType === "radmin" || username === "radmin") role = "radmin";
     else if (oldFormType === "admin" || username === "admin") role = "admin";
 
-    if (desig.toLowerCase().includes("prof") && !desig.toLowerCase().includes("asst")) desig = "Professor";
-    else if (desig.toLowerCase().includes("asso")) desig = "Associate Professor";
+    const lowerDesig = desig.toLowerCase();
+    if (oldFormType === "admin" || username === "admin") desig = desig || "AP1";
+    else if (lowerDesig.includes("asso") || lowerDesig.includes("associate") || oldFormType === "asso" || oldFormType === "sh5") desig = "Associate Professor";
     else if (oldFormType === "ap1") desig = "AP1";
     else if (oldFormType === "ap2") desig = "AP2";
     else if (oldFormType === "ap3") desig = "AP3";
-    else if (oldFormType === "ap4") desig = "AP4";
+    else if (oldFormType === "ap4") desig = "APSG";
     else if (oldFormType === "sh1") desig = "SH1";
     else if (oldFormType === "sh2") desig = "SH2";
     else if (oldFormType === "sh3") desig = "SH3";
     else if (oldFormType === "sh4") desig = "SH4";
-    else if (oldFormType === "sh5") desig = "SH5";
+    else if (lowerDesig.includes("asst") || lowerDesig.includes("assistant")) desig = "AP1";
+    else if (lowerDesig.includes("prof")) desig = "Professor";
 
     const passwordHash = bcrypt.hashSync(rawPassword, 10);
 
@@ -167,16 +189,17 @@ export async function runMigration() {
     const username = String(row[1] || "").trim();
     if (!username) continue;
 
+    const tutorshipVal = String(row[10] || "").trim();
     const payload = [
       String(row[2] || "").trim(),
       numVal(row[3]),
       numVal(row[4]),
-      String(row[5] || "").trim(),
-      String(row[6] || "").trim(),
-      numVal(row[7]),
-      numVal(row[8]),
-      String(row[9] || "").trim(),
-      String(row[10] || "").trim(),
+      String(row[8] || "").trim(), // odd_semester_courses -> courses_taught_odd
+      String(row[7] || "").trim(), // even_semester_courses -> courses_taught_even
+      numVal(row[5]),              // ug_projects_guided
+      numVal(row[6]),              // pg_projects_guided
+      tutorshipVal,                // tutorship (row[10], not row[9] is_verified)
+      "",                          // achievements
       new Date().toISOString(),
       username,
     ];
@@ -201,6 +224,16 @@ export async function runMigration() {
         payload
       );
       migratedAcademicCount++;
+    }
+
+    if (tutorshipVal) {
+      await db.query(
+        `INSERT INTO appraisal_cycle_status (username, appraisal_cycle, tutorship)
+         VALUES (?, '2025-26', ?)
+         ON DUPLICATE KEY UPDATE
+           tutorship = COALESCE(NULLIF(TRIM(tutorship), ''), VALUES(tutorship))`,
+        [username, tutorshipVal]
+      );
     }
   }
 
@@ -260,20 +293,29 @@ export async function runMigration() {
     const username = String(row[1] || "").trim();
     if (!username) continue;
 
-    const [existing] = await db.query("SELECT id FROM hod_evaluations WHERE username = ?", [username]);
+    const [existing] = await db.query(
+      "SELECT id FROM hod_evaluations WHERE username = ? AND appraisal_cycle = 'LEGACY'",
+      [username]
+    );
     const now = new Date().toISOString();
     const payload = [
       "hod_cse",
+      "LEGACY",
+      "LEGACY_EVAL1",
+      1,
       row[2] || "5", row[3] || "5", row[4] || "5", row[5] || "5", row[6] || "5", row[7] || "5",
-      row[8] || "5", row[9] || "5", row[10] || "5", row[11] || "5", row[12] || "5", row[13] || "5", row[14] || "5",
-      numVal(row[15], 85), row[16] || "Migrated HOD Evaluation", 1, now, now, username
+      row[8] || "5", row[9] || "5", row[10] || "5", row[11] || "5", row[12] || "5",
+      row[15] || "5", row[16] || "5",
+      numVal(row[13], 0), "Migrated HOD Evaluation", Number(row[14] ?? 1) ? 1 : 0, now, now, username
     ];
 
     if (existing.length === 0) {
       await db.query(
         `INSERT INTO hod_evaluations
-           (evaluator_username, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, hpe, remarks, is_submitted, submitted_at, updated_at, username)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (evaluator_username, appraisal_cycle, question_set_version, is_legacy_snapshot,
+            h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13,
+            hpe, remarks, is_submitted, submitted_at, updated_at, username)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         payload
       );
       migratedHodCount++;

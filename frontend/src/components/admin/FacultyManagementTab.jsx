@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
+import { designationLabel } from "../../utils/storage";
 
 export default function FacultyManagementTab() {
   const { showNotification } = useNotification();
@@ -23,6 +24,8 @@ export default function FacultyManagementTab() {
 
   // Custom confirmation modals (replacing raw browser alerts)
   const [reopenUser, setReopenUser] = useState(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopening, setReopening] = useState(false);
   const [deleteUser, setDeleteUser] = useState(null);
   const [showResetAllModal, setShowResetAllModal] = useState(false);
 
@@ -94,12 +97,22 @@ export default function FacultyManagementTab() {
 
   async function handleResetSubmissionConfirm() {
     if (!reopenUser) return;
+    const reason = reopenReason.trim();
+    if (!reason) {
+      showNotification("Please enter a reason for reopening this appraisal.", "error");
+      return;
+    }
+    setReopening(true);
     try {
-      await api.resetSubmission(reopenUser.username);
-      showNotification(`Appraisal submission for ${reopenUser.name || reopenUser.username} re-opened successfully.`, "success");
+      await api.reopenAppraisal(reopenUser.username, reason);
+      showNotification(`Appraisal submission for ${reopenUser.name || reopenUser.username} reopened successfully.`, "success");
       setReopenUser(null);
+      setReopenReason("");
+      loadFaculty();
     } catch (err) {
-      showNotification(err.message || "Failed to re-open submission.", "error");
+      showNotification(err.message || "Failed to reopen appraisal.", "error");
+    } finally {
+      setReopening(false);
     }
   }
 
@@ -235,38 +248,54 @@ export default function FacultyManagementTab() {
                 <th style={{ padding: "0.85rem 1rem", textAlign: "left" }}>Department</th>
                 <th style={{ padding: "0.85rem 1rem", textAlign: "left" }}>Designation</th>
                 <th style={{ padding: "0.85rem 1rem", textAlign: "left" }}>System Role</th>
+                <th style={{ padding: "0.85rem 1rem", textAlign: "left" }}>Appraisal Status</th>
                 <th style={{ padding: "0.85rem 1rem", textAlign: "center" }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan="6" style={{ textAlign: "center", padding: "2rem" }}>
+                  <td colSpan="7" style={{ textAlign: "center", padding: "2rem" }}>
                     Loading faculty list…
                   </td>
                 </tr>
               )}
               {!loading && filtered.length === 0 && (
                 <tr>
-                  <td colSpan="6" style={{ textAlign: "center", padding: "2rem" }}>
+                  <td colSpan="7" style={{ textAlign: "center", padding: "2rem" }}>
                     No faculty records found.
                   </td>
                 </tr>
               )}
               {!loading &&
-                filtered.map((f) => (
+                filtered.map((f) => {
+                  const subStatus = f.submissionStatus || "Not Submitted";
+                  const canReopenRow = f.role !== "admin" && (subStatus === "Submitted" || subStatus === "Resubmitted");
+                  const statusColor =
+                    subStatus === "Submitted" || subStatus === "Resubmitted"
+                      ? { bg: "rgba(16, 185, 129, 0.12)", fg: "#059669" }
+                      : subStatus === "Reopened"
+                      ? { bg: "rgba(245, 158, 11, 0.15)", fg: "#b45309" }
+                      : { bg: "rgba(107, 114, 128, 0.12)", fg: "var(--text-secondary)" };
+
+                  return (
                   <tr key={f.username} style={{ borderBottom: "1px solid var(--border-color)" }}>
                     <td style={{ padding: "0.85rem 1rem", fontWeight: "600" }}>{f.username}</td>
                     <td style={{ padding: "0.85rem 1rem" }}>{f.name}</td>
                     <td style={{ padding: "0.85rem 1rem" }}>{f.department}</td>
-                    <td style={{ padding: "0.85rem 1rem" }}>{f.designation}</td>
+                    <td style={{ padding: "0.85rem 1rem" }}>{designationLabel(f.designation)}</td>
                     <td style={{ padding: "0.85rem 1rem" }}>
                       <span className="badge-status" style={{ background: "var(--bg-secondary)", border: "1px solid var(--border-color)", padding: "0.25rem 0.6rem", borderRadius: "12px", textTransform: "uppercase", fontSize: "0.75rem", fontWeight: "600" }}>
                         {f.role || "faculty"}
                       </span>
                     </td>
+                    <td style={{ padding: "0.85rem 1rem" }}>
+                      <span style={{ background: statusColor.bg, color: statusColor.fg, padding: "0.25rem 0.65rem", borderRadius: "12px", fontSize: "0.76rem", fontWeight: "700", whiteSpace: "nowrap" }}>
+                        {subStatus}
+                      </span>
+                    </td>
                     <td style={{ padding: "0.85rem 1rem", textAlign: "center" }}>
-                      <div style={{ display: "flex", gap: "0.5rem", justifyContent: "center" }}>
+                      <div style={{ display: "flex", gap: "0.5rem", justifyContent: "center", alignItems: "center" }}>
                         {/* Action 1: Edit Faculty */}
                         <button type="button" className="btn-icon" title="Edit Faculty" onClick={() => setEditFaculty(f)}>
                           <Edit size={16} />
@@ -277,10 +306,18 @@ export default function FacultyManagementTab() {
                           <KeyRound size={16} />
                         </button>
 
-                        {/* Action 3: Re-open Submission */}
-                        <button type="button" className="btn-icon" title="Re-open Submission" onClick={() => setReopenUser(f)}>
-                          <RotateCcw size={16} />
-                        </button>
+                        {/* Action 3: Reopen Appraisal (only for Submitted / Resubmitted) */}
+                        {canReopenRow && (
+                          <button
+                            type="button"
+                            className="btn-outline-pdf"
+                            style={{ padding: "0.25rem 0.6rem", fontSize: "0.76rem", borderColor: "#f59e0b", color: "#b45309", display: "inline-flex", alignItems: "center", gap: "0.25rem" }}
+                            title="Reopen Appraisal"
+                            onClick={() => { setReopenUser(f); setReopenReason(""); }}
+                          >
+                            <RotateCcw size={13} /> Reopen Appraisal
+                          </button>
+                        )}
 
                         {/* Action 4: Delete Faculty */}
                         <button type="button" className="btn-icon" title="Delete Faculty" style={{ color: "#ef4444" }} onClick={() => setDeleteUser(f)}>
@@ -289,7 +326,8 @@ export default function FacultyManagementTab() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
             </tbody>
           </table>
         </div>
@@ -326,7 +364,7 @@ export default function FacultyManagementTab() {
                   <div className="action-modal-user-info">
                     <h4>{editFaculty.name || editFaculty.username}</h4>
                     <p>
-                      <span>{editFaculty.department} Department</span> • <span>{editFaculty.designation}</span>
+                      <span>{editFaculty.department} Department</span> • <span>{designationLabel(editFaculty.designation)}</span>
                     </p>
                   </div>
                 </div>
@@ -366,18 +404,17 @@ export default function FacultyManagementTab() {
                     <label className="action-modal-label">
                       <Award size={14} /> Designation
                     </label>
-                    <select className="input-styled" value={editFaculty.designation || "AP1"} onChange={(e) => setEditFaculty({ ...editFaculty, designation: e.target.value })}>
+                    <select className="input-styled" value={editFaculty.designation === "AP4" ? "APSG" : editFaculty.designation === "SH5" ? "Associate Professor" : (editFaculty.designation || "AP1")} onChange={(e) => setEditFaculty({ ...editFaculty, designation: e.target.value })}>
                       <option value="AP1">AP1</option>
                       <option value="AP2">AP2</option>
                       <option value="AP3">AP3</option>
-                      <option value="AP4">AP4</option>
+                      <option value="APSG">APSG</option>
                       <option value="Associate Professor">Associate Professor</option>
                       <option value="Professor">Professor</option>
                       <option value="SH1">SH1</option>
                       <option value="SH2">SH2</option>
                       <option value="SH3">SH3</option>
                       <option value="SH4">SH4</option>
-                      <option value="SH5">SH5</option>
                     </select>
                   </div>
                 </div>
@@ -441,7 +478,7 @@ export default function FacultyManagementTab() {
                   </div>
                   <div className="action-modal-user-info">
                     <h4>{resetPwUser.name || resetPwUser.username}</h4>
-                    <p>{resetPwUser.department} Department • {resetPwUser.designation}</p>
+                    <p>{resetPwUser.department} Department • {designationLabel(resetPwUser.designation)}</p>
                   </div>
                 </div>
 
@@ -523,25 +560,37 @@ export default function FacultyManagementTab() {
                 </div>
                 <div className="action-modal-user-info">
                   <h4>{reopenUser.name || reopenUser.username}</h4>
-                  <p>{reopenUser.department} Department • {reopenUser.designation}</p>
+                  <p>{reopenUser.department} Department • {designationLabel(reopenUser.designation)}</p>
                 </div>
               </div>
 
-              <div className="modal-warning-box">
+              <div className="modal-warning-box" style={{ marginBottom: "1rem" }}>
                 <RefreshCw size={22} style={{ flexShrink: 0, marginTop: "2px" }} />
                 <div>
-                  <strong>Unlock Appraisal Submission:</strong><br />
-                  Re-opening submission will allow <strong>{reopenUser.name}</strong> to make changes and resubmit their performance appraisal form.
+                  <strong>Confirm Reopen Appraisal:</strong><br />
+                  Reopening allows <strong>{reopenUser.name}</strong> to edit and resubmit their preserved responses. Existing evaluation scores will be flagged for review without being deleted.
                 </div>
+              </div>
+
+              <div className="action-modal-field">
+                <label className="action-modal-label">Reason for Reopening *</label>
+                <textarea
+                  className="input-styled"
+                  rows={3}
+                  required
+                  placeholder="Enter official reason for reopening this appraisal..."
+                  value={reopenReason}
+                  onChange={(e) => setReopenReason(e.target.value)}
+                />
               </div>
             </div>
 
             <div className="action-modal-footer">
-              <button type="button" className="btn-modal-cancel" onClick={() => setReopenUser(null)}>
+              <button type="button" className="btn-modal-cancel" disabled={reopening} onClick={() => { setReopenUser(null); setReopenReason(""); }}>
                 Cancel
               </button>
-              <button type="button" className="btn-warning-solid" onClick={handleResetSubmissionConfirm}>
-                <RotateCcw size={16} /> Re-open Submission
+              <button type="button" className="btn-warning-solid" disabled={reopening || !reopenReason.trim()} onClick={handleResetSubmissionConfirm}>
+                <RotateCcw size={16} /> {reopening ? "Reopening…" : "Confirm Reopen Appraisal"}
               </button>
             </div>
           </div>
@@ -653,14 +702,13 @@ export default function FacultyManagementTab() {
                       <option value="AP1">AP1</option>
                       <option value="AP2">AP2</option>
                       <option value="AP3">AP3</option>
-                      <option value="AP4">AP4</option>
+                      <option value="APSG">APSG</option>
                       <option value="Associate Professor">Associate Professor</option>
                       <option value="Professor">Professor</option>
                       <option value="SH1">SH1</option>
                       <option value="SH2">SH2</option>
                       <option value="SH3">SH3</option>
                       <option value="SH4">SH4</option>
-                      <option value="SH5">SH5</option>
                     </select>
                   </div>
                 </div>

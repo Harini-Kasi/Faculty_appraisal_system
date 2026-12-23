@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { UserCheck, Save, Send, ShieldCheck } from "lucide-react";
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
+import { designationLabel } from "../../utils/storage";
 
 export default function PrincipalEvaluationTab() {
   const { showNotification } = useNotification();
@@ -113,7 +114,8 @@ export default function PrincipalEvaluationTab() {
                 >
                   <div style={{ fontWeight: "600" }}>{f.name}</div>
                   <div style={{ fontSize: "0.75rem", opacity: 0.85 }}>
-                    {f.designation} • {f.principal_submitted ? "Evaluated" : "Pending"}
+                    {designationLabel(f.designation)} • {f.principal_submitted ? "Evaluated" : "Pending"}
+                    {f.principal_needs_review ? " • Needs Review" : ""}
                   </div>
                 </button>
               ))}
@@ -135,17 +137,39 @@ export default function PrincipalEvaluationTab() {
                 <div>
                   <h3 style={{ margin: 0 }}>Principal Evaluation for {combinedData.faculty.name}</h3>
                   <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.85rem", color: "var(--text-secondary)" }}>
-                    {combinedData.faculty.department} | {combinedData.faculty.designation} | Staff ID: {combinedData.faculty.username}
+                    {combinedData.faculty.department} | {designationLabel(combinedData.faculty.designation)} | Staff ID: {combinedData.faculty.username}
                   </p>
                 </div>
-                {combinedData.selfAppraisal && (
-                  <span className="badge-status" style={{ background: "rgba(16, 185, 129, 0.15)", color: "#10b981", padding: "0.35rem 0.75rem", borderRadius: "12px", fontWeight: "600" }}>
-                    Self Score: {combinedData.selfAppraisal.totalScore} / {combinedData.selfAppraisal.maxScore}
-                  </span>
-                )}
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  {combinedData.selfAppraisal && (
+                    <span className="badge-status" style={{ background: "rgba(16, 185, 129, 0.15)", color: "#10b981", padding: "0.35rem 0.75rem", borderRadius: "12px", fontWeight: "600" }}>
+                      Self Score: {combinedData.selfAppraisal.totalScore} / {combinedData.selfAppraisal.maxScore}
+                    </span>
+                  )}
+                  {combinedData.hodEvaluation && (
+                    <span className="badge-status" style={{ background: "rgba(59, 130, 246, 0.15)", color: "#2563eb", padding: "0.35rem 0.75rem", borderRadius: "12px", fontWeight: "600" }}>
+                      HOD Score: {Number(combinedData.hodEvaluation.hpe || 0).toFixed(2)} / {Number(combinedData.hodEvaluation.max_score || 100).toFixed(2)}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Evaluation Fields */}
+              {Boolean(combinedData.principalEvaluation?.needs_review) && (
+                <div
+                  style={{
+                    padding: "0.75rem 1rem",
+                    marginBottom: "1rem",
+                    borderRadius: "8px",
+                    background: "rgba(245, 158, 11, 0.12)",
+                    borderLeft: "4px solid #f59e0b",
+                    fontSize: "0.86rem",
+                  }}
+                >
+                  <strong>Review Requested:</strong> {combinedData.principalEvaluation.review_flag_reason || "Self-appraisal was reopened/resubmitted. Existing Principal evaluation was preserved; please review."}
+                </div>
+              )}
+
               <div className="faculty-details-grid" style={{ gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.5rem" }}>
                 <div className="field-group">
                   <label>P1: Strategic Leadership & Vision (1-10)</label>

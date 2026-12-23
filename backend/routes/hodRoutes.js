@@ -4,6 +4,7 @@ import { requireAuth } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
+router.get("/hod/cycles", requireAuth("hod", "admin"), hodController.getAvailableCycles);
 router.get("/hod/faculty-list", requireAuth("hod", "admin"), hodController.getHodFacultyList);
 router.get("/hod/faculty-appraisal/:username", requireAuth("hod", "admin"), hodController.getHodFacultyAppraisal);
 router.get("/hod/questions/:username", requireAuth("hod", "admin"), hodController.getHodQuestionsForFaculty);

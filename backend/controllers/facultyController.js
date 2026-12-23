@@ -102,11 +102,22 @@ export async function getAcademicDetails(req, res) {
 
 export async function saveAcademicDetails(req, res) {
   const { staffId } = req.params;
+  if (req.session.role !== "admin" && req.session.username !== staffId) {
+    return res.status(403).json({ error: "Not authorized for this action." });
+  }
   try {
+    if (req.session.role !== "admin") {
+      const statusInfo = await SelfAppraisalModel.getAppraisalStatus(staffId);
+      if (statusInfo?.isLocked) {
+        return res.status(403).json({
+          error: "Your appraisal has been submitted and is locked. Contact Admin or VAdmin if modifications are required.",
+        });
+      }
+    }
     await FacultyModel.saveAcademicDetails(staffId, req.body || {});
     res.json({ ok: true, username: staffId });
   } catch (err) {
-    res.status(500).json({ error: "Error saving academic details." });
+    res.status(err.status || 500).json({ error: err.message || "Error saving academic details." });
   }
 }
 

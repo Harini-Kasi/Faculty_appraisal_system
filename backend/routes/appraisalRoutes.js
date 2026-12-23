@@ -4,10 +4,15 @@ import { requireAuth } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-// Self Appraisal
+// Self Appraisal & Submission Lock / Reopen
+router.get("/appraisal/cycles", requireAuth("faculty", "hod"), appraisalController.getAppraisalCycles);
 router.post("/appraisal/draft", requireAuth("faculty", "hod"), appraisalController.saveDraft);
 router.get("/appraisal/draft", requireAuth("faculty", "hod"), appraisalController.getDraft);
 router.post("/appraisal/submit", requireAuth("faculty", "hod"), appraisalController.submitAppraisal);
+router.get("/appraisal/status", requireAuth(), appraisalController.getAppraisalStatus);
+router.get("/appraisal/status/:username", requireAuth(), appraisalController.getAppraisalStatus);
+router.post("/appraisal/reopen", requireAuth("admin", "vadmin"), appraisalController.reopenAppraisal);
+router.get("/appraisal/audit/:username", requireAuth(), appraisalController.getSubmissionAudit);
 router.get("/submissions", requireAuth(), appraisalController.getMySubmissions);
 router.get("/appraisal/submissions/:staffId", appraisalController.getAppraisalSubmissions);
 router.get("/appraisal/:staffId", appraisalController.getAppraisal);

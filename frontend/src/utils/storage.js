@@ -62,6 +62,7 @@ export function designationLabel(code) {
     SH2: "S&H Assistant Professor (Level 2 / SH2)",
     SH3: "S&H Assistant Professor (Level 3 / SH3)",
     SH4: "S&H Assistant Professor (Level 4 / SH4)",
+    SH5: "Associate Professor",
   };
   return map[code] || code;
 }

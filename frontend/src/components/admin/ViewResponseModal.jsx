@@ -130,6 +130,25 @@ export default function ViewResponseModal({ submission, onClose }) {
               )}
             </div>
           </div>
+
+          {(submission.additionalAchievements || submission.details?.additionalAchievements) && (
+            <div className="modal-section card">
+              <h3 className="modal-section-title">Additional Achievements</h3>
+              <div
+                style={{
+                  whiteSpace: "pre-wrap",
+                  lineHeight: 1.55,
+                  fontSize: "0.9rem",
+                  background: "var(--bg-secondary)",
+                  padding: "0.85rem 1rem",
+                  borderRadius: "8px",
+                  border: "1px solid var(--border-color)",
+                }}
+              >
+                {submission.additionalAchievements || submission.details?.additionalAchievements}
+              </div>
+            </div>
+          )}
         </div>
 
         <footer className="response-modal-footer">

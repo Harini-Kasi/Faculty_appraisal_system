@@ -10,3 +10,5 @@ router.get("/questions", requireAuth(), questionController.getQuestions);
 router.get("/questions/assigned/:staffId", requireAuth(), questionController.getQuestionsAssigned);
 
 export default router;
+
+

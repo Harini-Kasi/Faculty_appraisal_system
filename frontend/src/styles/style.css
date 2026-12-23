@@ -659,6 +659,27 @@ input, select, textarea {
   height: 42px;
 }
 
+.pdf-evidence-textarea {
+  min-height: 60px;
+  max-height: 180px;
+  resize: vertical;
+  overflow-y: auto;
+  line-height: 1.4;
+}
+
+.appraisal-tab-content .input-styled:disabled,
+.appraisal-tab-content .input-styled[readonly],
+.appraisal-tab-content select.input-styled:disabled,
+.appraisal-tab-content textarea.input-styled:disabled,
+.appraisal-tab-content textarea.input-styled[readonly] {
+  color: #0F172A;
+  -webkit-text-fill-color: #0F172A;
+  opacity: 1;
+  background-color: #F1F5F9;
+  border-color: #CBD5E1;
+  cursor: default;
+}
+
 .field-error-msg {
   color: var(--error);
   font-size: 0.8rem;

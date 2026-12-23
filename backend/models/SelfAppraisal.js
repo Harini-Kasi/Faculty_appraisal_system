@@ -1,7 +1,12 @@
 import { getDbPool } from "../config/db.js";
 import { loadQuestionsFor } from "./Question.js";
+import {
+  normalizeTutorshipCategory,
+  DEFAULT_APPRAISAL_CYCLE as SERVICE_DEFAULT_CYCLE,
+} from "../services/hodTemplateService.js";
 
 export const MAX_API_SCORE = 70;
+export const DEFAULT_APPRAISAL_CYCLE = process.env.APPRAISAL_CYCLE || "2025-26";
 
 export function calculateApiScore(rawTotal, rawMax) {
   const safeTotal = Number(rawTotal) || 0;
@@ -11,42 +16,199 @@ export function calculateApiScore(rawTotal, rawMax) {
   return Math.round(ratio * MAX_API_SCORE * 100) / 100;
 }
 
-export function formatSubmission(row) {
+export function deriveSubmissionStatus(row) {
+  if (!row) return "Not Submitted";
+  const raw = String(row.submission_status || row.status || "").trim();
+  if (["Not Submitted", "Submitted", "Reopened", "Resubmitted"].includes(raw)) {
+    return raw;
+  }
+  return Number(row.is_submitted) === 1 ? "Submitted" : "Not Submitted";
+}
+
+export function isStatusLocked(status) {
+  return status === "Submitted" || status === "Resubmitted";
+}
+
+export function formatSubmission(row, fallbackAcad = null) {
+  let parsedAnswers = [];
+  try {
+    parsedAnswers = JSON.parse(row.answers_json || "[]");
+  } catch {
+    parsedAnswers = [];
+  }
+  const hasStr = (v) => v !== null && v !== undefined && String(v).trim() !== "";
+  const hasNum = (v) => v !== null && v !== undefined && !Number.isNaN(Number(v));
+  const submissionStatus = deriveSubmissionStatus(row);
+  const resolvedAchievements =
+    row.additional_achievements !== null && row.additional_achievements !== undefined
+      ? row.additional_achievements
+      : (fallbackAcad?.achievements ?? "");
+
   return {
     id: row.id,
     username: row.username,
     staffName: row.staff_name,
     department: row.department,
     designation: row.designation,
+    appraisalCycle: row.appraisal_cycle || DEFAULT_APPRAISAL_CYCLE,
+    submissionStatus,
+    isLocked: isStatusLocked(submissionStatus) || Number(row.is_submitted) === 1,
     totalScore: row.total_score,
     maxScore: row.max_score,
     apiScore: row.api_score,
     submittedAt: row.submitted_at,
+    reopenedAt: row.reopened_at || "",
+    reopenedBy: row.reopened_by || "",
+    reopenReason: row.reopen_reason || "",
+    resubmittedAt: row.resubmitted_at || "",
+    reopenCount: Number(row.reopen_count || 0),
+    needsEvalReview: Boolean(row.needs_eval_review),
     isDraft: Boolean(row.is_draft),
     isSubmitted: Boolean(row.is_submitted),
     isVerified: Boolean(row.is_verified),
     verifiedBy: row.verified_by || "",
     verificationRemarks: row.verification_remarks || "",
     verifiedAt: row.verified_at || "",
-    answers: JSON.parse(row.answers_json || "[]"),
+    additionalAchievements: resolvedAchievements,
+    answers: parsedAnswers,
     details: {
-      areaOfSpecialization: row.area_of_specialization ?? "",
-      teachingExperience: row.teaching_experience ?? null,
-      industryExperience: row.industry_experience ?? null,
-      coursesTaughtOdd: row.courses_taught_odd ?? "",
-      coursesTaughtEven: row.courses_taught_even ?? "",
-      ugProjectsGuided: row.ug_projects_guided ?? null,
-      pgProjectsGuided: row.pg_projects_guided ?? null,
-      tutorship: row.tutorship ?? "",
+      areaOfSpecialization: hasStr(row.area_of_specialization)
+        ? row.area_of_specialization
+        : (fallbackAcad?.area_of_specialization ?? ""),
+      teachingExperience: hasNum(row.teaching_experience)
+        ? row.teaching_experience
+        : (fallbackAcad?.teaching_experience ?? null),
+      industryExperience: hasNum(row.industry_experience)
+        ? row.industry_experience
+        : (fallbackAcad?.industry_experience ?? null),
+      coursesTaughtOdd: hasStr(row.courses_taught_odd)
+        ? row.courses_taught_odd
+        : (fallbackAcad?.courses_taught_odd ?? ""),
+      coursesTaughtEven: hasStr(row.courses_taught_even)
+        ? row.courses_taught_even
+        : (fallbackAcad?.courses_taught_even ?? ""),
+      ugProjectsGuided: hasNum(row.ug_projects_guided)
+        ? row.ug_projects_guided
+        : (fallbackAcad?.ug_projects_guided ?? null),
+      pgProjectsGuided: hasNum(row.pg_projects_guided)
+        ? row.pg_projects_guided
+        : (fallbackAcad?.pg_projects_guided ?? null),
+      tutorship: hasStr(row.tutorship)
+        ? row.tutorship
+        : (fallbackAcad?.tutorship ?? ""),
+      additionalAchievements: resolvedAchievements,
     },
   };
 }
 
-export async function saveDraftSubmission(username, answers, details) {
+async function syncCycleStatus(executor, payload) {
+  const {
+    username,
+    appraisalCycle = DEFAULT_APPRAISAL_CYCLE,
+    submissionId = null,
+    status,
+    submittedAt = "",
+    reopenedAt = "",
+    reopenedBy = "",
+    reopenReason = "",
+    resubmittedAt = "",
+    reopenCount = 0,
+    tutorship = undefined,
+    updatedAt = new Date().toISOString(),
+  } = payload;
+
+  const tutVal = tutorship !== undefined ? String(tutorship || "").trim() : null;
+
+  await executor.query(
+    `INSERT INTO appraisal_cycle_status
+       (username, appraisal_cycle, submission_id, status, submitted_at, reopened_at, reopened_by, reopen_reason, resubmitted_at, reopen_count, tutorship, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ''), ?)
+     ON DUPLICATE KEY UPDATE
+       submission_id = VALUES(submission_id),
+       status = VALUES(status),
+       submitted_at = VALUES(submitted_at),
+       reopened_at = VALUES(reopened_at),
+       reopened_by = VALUES(reopened_by),
+       reopen_reason = VALUES(reopen_reason),
+       resubmitted_at = VALUES(resubmitted_at),
+       reopen_count = VALUES(reopen_count),
+       tutorship = CASE WHEN ? IS NOT NULL THEN ? ELSE tutorship END,
+       updated_at = VALUES(updated_at)`,
+    [
+      username,
+      appraisalCycle,
+      submissionId,
+      status,
+      submittedAt,
+      reopenedAt,
+      reopenedBy,
+      reopenReason,
+      resubmittedAt,
+      Number(reopenCount || 0),
+      tutVal,
+      updatedAt,
+      tutVal,
+      tutVal,
+    ]
+  );
+}
+
+async function recordSubmissionAudit(executor, entry) {
+  await executor.query(
+    `INSERT INTO submission_audit_logs
+       (submission_id, username, appraisal_cycle, action, previous_status, new_status, actor_username, actor_role, reason, metadata_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      entry.submissionId || null,
+      entry.username,
+      entry.appraisalCycle || DEFAULT_APPRAISAL_CYCLE,
+      entry.action,
+      entry.previousStatus || "",
+      entry.newStatus,
+      entry.actorUsername,
+      entry.actorRole,
+      entry.reason || "",
+      entry.metadata ? JSON.stringify(entry.metadata) : null,
+      entry.createdAt || new Date().toISOString(),
+    ]
+  );
+}
+
+export async function saveDraftSubmission(
+  username,
+  answers,
+  details,
+  appraisalCycle = DEFAULT_APPRAISAL_CYCLE,
+  additionalAchievements = undefined
+) {
   const db = await getDbPool();
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
   const [faculties] = await db.query("SELECT * FROM faculty WHERE username = ?", [username]);
   if (faculties.length === 0) throw new Error("Faculty record not found.");
   const faculty = faculties[0];
+
+  const [existingRows] = await db.query(
+    `SELECT * FROM submissions
+     WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
+     ORDER BY is_submitted DESC, id DESC LIMIT 1`,
+    [username, DEFAULT_APPRAISAL_CYCLE, cycle]
+  );
+  const existing = existingRows[0] || null;
+  const currentStatus = deriveSubmissionStatus(existing);
+
+  if (existing && (isStatusLocked(currentStatus) || Number(existing.is_submitted) === 1)) {
+    const err = new Error(
+      "Your appraisal has been submitted. You can view your responses, but modifications require reopening by Admin or VAdmin."
+    );
+    err.status = 403;
+    throw err;
+  }
+
+  const resolvedAchievements = String(
+    additionalAchievements !== undefined
+      ? (additionalAchievements ?? "")
+      : (details?.additionalAchievements ?? existing?.additional_achievements ?? "")
+  );
 
   const questions = await loadQuestionsFor(faculty.department, faculty.designation, {
     sectionCode: "A",
@@ -76,6 +238,7 @@ export async function saveDraftSubmission(username, answers, details) {
       groupLabel: q.group_label,
       weightage: q.weightage,
       selectedOption: option ? option.text : "",
+      optionId: option ? option.id : null,
       optionScore: option ? option.score : 0,
       questionScore,
       evidence,
@@ -86,89 +249,132 @@ export async function saveDraftSubmission(username, answers, details) {
   const rawMax = Math.round(maxScore * 100) / 100;
   const apiScore = calculateApiScore(rawTotal, rawMax);
   const normalizedMax = questions.length > 0 ? MAX_API_SCORE : 0;
-  const submittedAt = new Date().toISOString();
+  const now = new Date().toISOString();
+  const nextStatus = currentStatus === "Reopened" ? "Reopened" : "Not Submitted";
+  const preservedSubmittedAt = existing?.submitted_at || now;
 
-  const [existingDraft] = await db.query(
-    "SELECT id, is_submitted FROM submissions WHERE username = ? AND is_draft = 1 LIMIT 1",
-    [username]
-  );
-
-  const payload = [
-    faculty.username,
-    faculty.name,
-    faculty.department,
-    faculty.designation,
-    apiScore,
-    normalizedMax,
-    apiScore,
-    JSON.stringify(lineItems),
-    submittedAt,
-    1,
-    0,
-    String(details?.areaOfSpecialization || "").trim(),
-    Number(details?.teachingExperience || 0),
-    Number(details?.industryExperience || 0),
-    String(details?.coursesTaughtOdd || "").trim(),
-    String(details?.coursesTaughtEven || "").trim(),
-    Number(details?.ugProjectsGuided || 0),
-    Number(details?.pgProjectsGuided || 0),
-    String(details?.tutorship || "").trim(),
-  ];
-
-  if (existingDraft.length > 0) {
+  if (existing) {
     await db.query(
       `UPDATE submissions SET
          staff_name=?, department=?, designation=?, total_score=?, max_score=?, api_score=?,
          answers_json=?, submitted_at=?, is_draft=1, is_submitted=0,
+         appraisal_cycle=?, submission_status=?,
          area_of_specialization=?, teaching_experience=?, industry_experience=?,
-         courses_taught_odd=?, courses_taught_even=?, ug_projects_guided=?, pg_projects_guided=?, tutorship=?
+         courses_taught_odd=?, courses_taught_even=?, ug_projects_guided=?, pg_projects_guided=?, tutorship=?,
+         additional_achievements=?
        WHERE id=?`,
-      [...payload.slice(1, 9), ...payload.slice(11), existingDraft[0].id]
+      [
+        faculty.name,
+        faculty.department,
+        faculty.designation,
+        apiScore,
+        normalizedMax,
+        apiScore,
+        JSON.stringify(lineItems),
+        nextStatus === "Reopened" ? preservedSubmittedAt : now,
+        cycle,
+        nextStatus,
+        String(details?.areaOfSpecialization || "").trim(),
+        Number(details?.teachingExperience || 0),
+        Number(details?.industryExperience || 0),
+        String(details?.coursesTaughtOdd || "").trim(),
+        String(details?.coursesTaughtEven || "").trim(),
+        Number(details?.ugProjectsGuided || 0),
+        Number(details?.pgProjectsGuided || 0),
+        String(details?.tutorship || "").trim(),
+        resolvedAchievements,
+        existing.id,
+      ]
     );
+    await syncCycleStatus(db, {
+      username: faculty.username,
+      appraisalCycle: cycle,
+      submissionId: existing.id,
+      status: nextStatus,
+      submittedAt: existing.submitted_at || "",
+      reopenedAt: existing.reopened_at || "",
+      reopenedBy: existing.reopened_by || "",
+      reopenReason: existing.reopen_reason || "",
+      resubmittedAt: existing.resubmitted_at || "",
+      reopenCount: existing.reopen_count || 0,
+      tutorship: details?.tutorship !== undefined ? String(details.tutorship || "").trim() : undefined,
+      updatedAt: now,
+    });
     return {
-      id: existingDraft[0].id,
+      id: existing.id,
+      appraisalCycle: cycle,
       totalScore: apiScore,
       maxScore: normalizedMax,
       apiScore,
       rawTotalScore: rawTotal,
       rawMaxScore: rawMax,
+      additionalAchievements: resolvedAchievements,
+      submissionStatus: nextStatus,
       isDraft: true,
     };
   } else {
     const [res] = await db.query(
       `INSERT INTO submissions (
          username, staff_name, department, designation, total_score, max_score, api_score, answers_json, submitted_at,
-         is_draft, is_submitted,
+         is_draft, is_submitted, appraisal_cycle, submission_status,
          area_of_specialization, teaching_experience, industry_experience,
-         courses_taught_odd, courses_taught_even, ug_projects_guided, pg_projects_guided, tutorship
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      payload
+         courses_taught_odd, courses_taught_even, ug_projects_guided, pg_projects_guided, tutorship, additional_achievements
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        faculty.username,
+        faculty.name,
+        faculty.department,
+        faculty.designation,
+        apiScore,
+        normalizedMax,
+        apiScore,
+        JSON.stringify(lineItems),
+        now,
+        cycle,
+        nextStatus,
+        String(details?.areaOfSpecialization || "").trim(),
+        Number(details?.teachingExperience || 0),
+        Number(details?.industryExperience || 0),
+        String(details?.coursesTaughtOdd || "").trim(),
+        String(details?.coursesTaughtEven || "").trim(),
+        Number(details?.ugProjectsGuided || 0),
+        Number(details?.pgProjectsGuided || 0),
+        String(details?.tutorship || "").trim(),
+        resolvedAchievements,
+      ]
     );
+    await syncCycleStatus(db, {
+      username: faculty.username,
+      appraisalCycle: cycle,
+      submissionId: res.insertId,
+      status: nextStatus,
+      tutorship: details?.tutorship !== undefined ? String(details.tutorship || "").trim() : undefined,
+      updatedAt: now,
+    });
     return {
       id: res.insertId,
+      appraisalCycle: cycle,
       totalScore: apiScore,
       maxScore: normalizedMax,
       apiScore,
       rawTotalScore: rawTotal,
       rawMaxScore: rawMax,
+      additionalAchievements: resolvedAchievements,
+      submissionStatus: nextStatus,
       isDraft: true,
     };
   }
 }
 
-export async function processSubmission(username, answers, details) {
+export async function processSubmission(username, answers, details, actorInfo = {}) {
   const db = await getDbPool();
+  const appraisalCycle = String(actorInfo.appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  const actorUsername = actorInfo.actorUsername || username;
+  const actorRole = actorInfo.actorRole || "faculty";
+
   const [faculties] = await db.query("SELECT * FROM faculty WHERE username = ?", [username]);
   if (faculties.length === 0) throw new Error("Faculty record not found.");
   const faculty = faculties[0];
-
-  const [existingFinal] = await db.query(
-    "SELECT id FROM submissions WHERE username = ? AND is_submitted = 1 AND max_score = ? LIMIT 1",
-    [username, MAX_API_SCORE]
-  );
-  if (existingFinal.length > 0) {
-    throw new Error("Your self-appraisal has already been submitted. Contact Admin if you need to re-open submission.");
-  }
 
   if (!Array.isArray(answers) || answers.length === 0) {
     throw new Error("No answers submitted.");
@@ -214,6 +420,7 @@ export async function processSubmission(username, answers, details) {
       groupLabel: q.group_label,
       weightage: q.weightage,
       selectedOption: option.text,
+      optionId: option.id,
       optionScore: option.score,
       questionScore,
       evidence,
@@ -224,70 +431,336 @@ export async function processSubmission(username, answers, details) {
   const rawMax = Math.round(maxScore * 100) / 100;
   const apiScore = calculateApiScore(rawTotal, rawMax);
   const normalizedMax = questions.length > 0 ? MAX_API_SCORE : 0;
-  const submittedAt = new Date().toISOString();
+  const now = new Date().toISOString();
 
-  await db.query("DELETE FROM submissions WHERE username = ? AND is_draft = 1", [username]);
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
 
-  const [res] = await db.query(
-    `INSERT INTO submissions (
-       username, staff_name, department, designation, total_score, max_score, api_score, answers_json, submitted_at,
-       is_draft, is_submitted,
-       area_of_specialization, teaching_experience, industry_experience,
-       courses_taught_odd, courses_taught_even, ug_projects_guided, pg_projects_guided, tutorship
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      faculty.username,
-      faculty.name,
-      faculty.department,
-      faculty.designation,
-      apiScore,
-      normalizedMax,
-      apiScore,
-      JSON.stringify(lineItems),
+    const [existingRows] = await conn.query(
+      `SELECT * FROM submissions
+       WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
+       ORDER BY is_submitted DESC, id DESC LIMIT 1 FOR UPDATE`,
+      [username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
+    );
+    const existing = existingRows[0] || null;
+    const previousStatus = deriveSubmissionStatus(existing);
+
+    if (existing && (isStatusLocked(previousStatus) || Number(existing.is_submitted) === 1)) {
+      const err = new Error(
+        "Your appraisal has already been submitted and is locked. Contact Admin or VAdmin if modifications are required."
+      );
+      err.status = 403;
+      throw err;
+    }
+
+    const isResubmission = previousStatus === "Reopened";
+    const newStatus = isResubmission ? "Resubmitted" : "Submitted";
+    const submittedAt = isResubmission && existing?.submitted_at ? existing.submitted_at : now;
+    const resubmittedAt = isResubmission ? now : (existing?.resubmitted_at || "");
+    const reopenCount = Number(existing?.reopen_count || 0);
+
+    let submissionId;
+    let flaggedEvalReview = Number(existing?.needs_eval_review || 0);
+
+    if (isResubmission) {
+      const reviewNote = `Self-appraisal resubmitted by ${faculty.username} after reopen (${now}). Please review updated responses.`;
+      const [hRes] = await conn.query(
+        "UPDATE hod_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? AND COALESCE(is_legacy_snapshot, 0) = 0",
+        [reviewNote, username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
+      );
+      const [pRes] = await conn.query("UPDATE principal_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?", [reviewNote, username]);
+      const [rRes] = await conn.query("UPDATE reviewer_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?", [reviewNote, username]);
+      const [dRes] = await conn.query("UPDATE dean_verifications SET needs_review = 1, review_flag_reason = ? WHERE username = ?", [reviewNote, username]);
+      if ((hRes.affectedRows + pRes.affectedRows + rRes.affectedRows + dRes.affectedRows) > 0) {
+        flaggedEvalReview = 1;
+      }
+    }
+
+    const resolvedAchievements = String(
+      actorInfo.additionalAchievements !== undefined
+        ? (actorInfo.additionalAchievements ?? "")
+        : (details?.additionalAchievements ?? existing?.additional_achievements ?? "")
+    );
+
+    if (existing) {
+      submissionId = existing.id;
+      await conn.query(
+        `UPDATE submissions SET
+           staff_name=?, department=?, designation=?, total_score=?, max_score=?, api_score=?,
+           answers_json=?, submitted_at=?, resubmitted_at=?, is_draft=0, is_submitted=1,
+           appraisal_cycle=?, submission_status=?, needs_eval_review=?,
+           area_of_specialization=?, teaching_experience=?, industry_experience=?,
+           courses_taught_odd=?, courses_taught_even=?, ug_projects_guided=?, pg_projects_guided=?, tutorship=?,
+           additional_achievements=?
+         WHERE id=?`,
+        [
+          faculty.name,
+          faculty.department,
+          faculty.designation,
+          apiScore,
+          normalizedMax,
+          apiScore,
+          JSON.stringify(lineItems),
+          submittedAt,
+          resubmittedAt,
+          appraisalCycle,
+          newStatus,
+          flaggedEvalReview,
+          String(details?.areaOfSpecialization || "").trim(),
+          Number(details?.teachingExperience || 0),
+          Number(details?.industryExperience || 0),
+          String(details?.coursesTaughtOdd || "").trim(),
+          String(details?.coursesTaughtEven || "").trim(),
+          Number(details?.ugProjectsGuided || 0),
+          Number(details?.pgProjectsGuided || 0),
+          String(details?.tutorship || "").trim(),
+          resolvedAchievements,
+          submissionId,
+        ]
+      );
+      await conn.query(
+        "DELETE FROM submissions WHERE username = ? AND is_draft = 1 AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? AND id != ?",
+        [username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle, submissionId]
+      );
+    } else {
+      const [res] = await conn.query(
+        `INSERT INTO submissions (
+           username, staff_name, department, designation, total_score, max_score, api_score, answers_json,
+           submitted_at, resubmitted_at, is_draft, is_submitted, appraisal_cycle, submission_status,
+           area_of_specialization, teaching_experience, industry_experience,
+           courses_taught_odd, courses_taught_even, ug_projects_guided, pg_projects_guided, tutorship, additional_achievements
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          faculty.username,
+          faculty.name,
+          faculty.department,
+          faculty.designation,
+          apiScore,
+          normalizedMax,
+          apiScore,
+          JSON.stringify(lineItems),
+          submittedAt,
+          resubmittedAt,
+          appraisalCycle,
+          newStatus,
+          String(details?.areaOfSpecialization || "").trim(),
+          Number(details?.teachingExperience || 0),
+          Number(details?.industryExperience || 0),
+          String(details?.coursesTaughtOdd || "").trim(),
+          String(details?.coursesTaughtEven || "").trim(),
+          Number(details?.ugProjectsGuided || 0),
+          Number(details?.pgProjectsGuided || 0),
+          String(details?.tutorship || "").trim(),
+          resolvedAchievements,
+        ]
+      );
+      submissionId = res.insertId;
+    }
+
+    await syncCycleStatus(conn, {
+      username: faculty.username,
+      appraisalCycle,
+      submissionId,
+      status: newStatus,
       submittedAt,
-      String(details?.areaOfSpecialization || "").trim(),
-      Number(details?.teachingExperience || 0),
-      Number(details?.industryExperience || 0),
-      String(details?.coursesTaughtOdd || "").trim(),
-      String(details?.coursesTaughtEven || "").trim(),
-      Number(details?.ugProjectsGuided || 0),
-      Number(details?.pgProjectsGuided || 0),
-      String(details?.tutorship || "").trim(),
-    ]
+      reopenedAt: existing?.reopened_at || "",
+      reopenedBy: existing?.reopened_by || "",
+      reopenReason: existing?.reopen_reason || "",
+      resubmittedAt,
+      reopenCount,
+      tutorship: details?.tutorship !== undefined ? String(details.tutorship || "").trim() : undefined,
+      updatedAt: now,
+    });
+
+    await recordSubmissionAudit(conn, {
+      submissionId,
+      username: faculty.username,
+      appraisalCycle,
+      action: isResubmission ? "RESUBMITTED" : "SUBMITTED",
+      previousStatus,
+      newStatus,
+      actorUsername,
+      actorRole,
+      reason: isResubmission ? "Faculty resubmitted reopened appraisal" : "Initial appraisal submission",
+      metadata: { apiScore, maxScore: normalizedMax, rawTotalScore: rawTotal, rawMaxScore: rawMax },
+      createdAt: now,
+    });
+
+    await conn.commit();
+
+    return {
+      id: submissionId,
+      appraisalCycle,
+      submissionStatus: newStatus,
+      isLocked: true,
+      totalScore: apiScore,
+      maxScore: normalizedMax,
+      apiScore,
+      rawTotalScore: rawTotal,
+      rawMaxScore: rawMax,
+      additionalAchievements: resolvedAchievements,
+      submittedAt,
+      resubmittedAt,
+    };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function getFacultyAppraisalCycles(username) {
+  const db = await getDbPool();
+  const [subCycles] = await db.query(
+    "SELECT DISTINCT COALESCE(NULLIF(appraisal_cycle, ''), ?) AS c FROM submissions WHERE username = ?",
+    [DEFAULT_APPRAISAL_CYCLE, username]
   );
+  const [acsCycles] = await db.query(
+    "SELECT DISTINCT appraisal_cycle AS c FROM appraisal_cycle_status WHERE username = ? AND appraisal_cycle IS NOT NULL AND appraisal_cycle != ''",
+    [username]
+  );
+  const set = new Set([DEFAULT_APPRAISAL_CYCLE]);
+  [...subCycles, ...acsCycles].forEach((r) => {
+    if (r.c) set.add(String(r.c).trim());
+  });
+  const rest = Array.from(set).filter((c) => c !== DEFAULT_APPRAISAL_CYCLE).sort().reverse();
+  return { defaultCycle: DEFAULT_APPRAISAL_CYCLE, cycles: [DEFAULT_APPRAISAL_CYCLE, ...rest] };
+}
+
+export async function getAppraisalStatus(username, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
+  const db = await getDbPool();
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  const [faculties] = await db.query(
+    "SELECT username, name, department, designation, role FROM faculty WHERE username = ?",
+    [username]
+  );
+  if (faculties.length === 0) return null;
+
+  const [acadRows] = await db.query("SELECT * FROM faculty_academic_details WHERE username = ? LIMIT 1", [username]);
+  const fallbackAcad = cycle === DEFAULT_APPRAISAL_CYCLE ? (acadRows[0] || null) : null;
+
+  const [subRows] = await db.query(
+    `SELECT * FROM submissions
+     WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
+     ORDER BY is_submitted DESC, id DESC LIMIT 1`,
+    [username, DEFAULT_APPRAISAL_CYCLE, cycle]
+  );
+  const [cycleRows] = await db.query(
+    "SELECT * FROM appraisal_cycle_status WHERE username = ? AND appraisal_cycle = ? LIMIT 1",
+    [username, cycle]
+  );
+  const [auditRows] = await db.query(
+    "SELECT * FROM submission_audit_logs WHERE username = ? AND appraisal_cycle = ? ORDER BY id DESC",
+    [username, cycle]
+  );
+  const [hodRows] = await db.query(
+    "SELECT is_submitted, needs_review, review_flag_reason FROM hod_evaluations WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? AND COALESCE(is_legacy_snapshot, 0) = 0",
+    [username, DEFAULT_APPRAISAL_CYCLE, cycle]
+  );
+  const [priRows] = await db.query("SELECT is_submitted, needs_review, review_flag_reason FROM principal_evaluations WHERE username = ?", [username]);
+  const [revRows] = await db.query("SELECT is_submitted, needs_review, review_flag_reason FROM reviewer_evaluations WHERE username = ?", [username]);
+  const [deanRows] = await db.query("SELECT is_verified, needs_review, review_flag_reason FROM dean_verifications WHERE username = ?", [username]);
+
+  const submission = subRows[0] ? formatSubmission(subRows[0], fallbackAcad) : null;
+  const cycleRow = cycleRows[0] || null;
+  const status = submission
+    ? submission.submissionStatus
+    : deriveSubmissionStatus(cycleRow);
 
   return {
-    id: res.insertId,
-    totalScore: apiScore,
-    maxScore: normalizedMax,
-    apiScore,
-    rawTotalScore: rawTotal,
-    rawMaxScore: rawMax,
-    submittedAt,
+    username,
+    faculty: faculties[0],
+    appraisalCycle: cycle,
+    status,
+    isLocked: isStatusLocked(status) || Boolean(submission?.isSubmitted),
+    submittedAt: submission?.submittedAt || cycleRow?.submitted_at || "",
+    reopenedAt: submission?.reopenedAt || cycleRow?.reopened_at || "",
+    reopenedBy: submission?.reopenedBy || cycleRow?.reopened_by || "",
+    reopenReason: submission?.reopenReason || cycleRow?.reopen_reason || "",
+    resubmittedAt: submission?.resubmittedAt || cycleRow?.resubmitted_at || "",
+    reopenCount: submission?.reopenCount ?? Number(cycleRow?.reopen_count || 0),
+    additionalAchievements: submission?.additionalAchievements ?? "",
+    submission,
+    evaluationReviewFlags: {
+      hodNeedsReview: Boolean(hodRows[0]?.needs_review),
+      principalNeedsReview: Boolean(priRows[0]?.needs_review),
+      reviewerNeedsReview: Boolean(revRows[0]?.needs_review),
+      deanNeedsReview: Boolean(deanRows[0]?.needs_review),
+      reviewFlagReason:
+        hodRows[0]?.review_flag_reason ||
+        deanRows[0]?.review_flag_reason ||
+        priRows[0]?.review_flag_reason ||
+        revRows[0]?.review_flag_reason ||
+        "",
+    },
+    auditHistory: auditRows.map((a) => ({
+      id: a.id,
+      action: a.action,
+      previousStatus: a.previous_status,
+      newStatus: a.new_status,
+      actorUsername: a.actor_username,
+      actorRole: a.actor_role,
+      reason: a.reason || "",
+      createdAt: a.created_at,
+    })),
   };
 }
 
-export async function getDraftSubmission(username) {
+export async function getSubmissionAuditHistory(username, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
   const [rows] = await db.query(
-    "SELECT * FROM submissions WHERE username = ? AND is_draft = 1 ORDER BY id DESC LIMIT 1",
-    [username]
+    "SELECT * FROM submission_audit_logs WHERE username = ? AND appraisal_cycle = ? ORDER BY id DESC",
+    [username, appraisalCycle]
+  );
+  return rows.map((a) => ({
+    id: a.id,
+    submissionId: a.submission_id,
+    username: a.username,
+    appraisalCycle: a.appraisal_cycle,
+    action: a.action,
+    previousStatus: a.previous_status,
+    newStatus: a.new_status,
+    actorUsername: a.actor_username,
+    actorRole: a.actor_role,
+    reason: a.reason || "",
+    createdAt: a.created_at,
+  }));
+}
+
+export async function getDraftSubmission(username, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
+  const db = await getDbPool();
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  const [rows] = await db.query(
+    `SELECT * FROM submissions
+     WHERE username = ? AND is_draft = 1 AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
+     ORDER BY id DESC LIMIT 1`,
+    [username, DEFAULT_APPRAISAL_CYCLE, cycle]
   );
   if (rows.length === 0) return null;
-  return formatSubmission(rows[0]);
+  const [acadRows] = await db.query("SELECT * FROM faculty_academic_details WHERE username = ? LIMIT 1", [username]);
+  return formatSubmission(rows[0], cycle === DEFAULT_APPRAISAL_CYCLE ? (acadRows[0] || null) : null);
 }
 
 export async function getSubmissionsByUsername(username) {
   const db = await getDbPool();
+  const [acadRows] = await db.query("SELECT * FROM faculty_academic_details WHERE username = ? LIMIT 1", [username]);
+  const fallbackAcad = acadRows[0] || null;
   const [rows] = await db.query(
-    "SELECT * FROM submissions WHERE username = ? ORDER BY id DESC",
+    `SELECT * FROM submissions
+     WHERE username = ?
+       AND (is_submitted = 1 OR submission_status IN ('Submitted', 'Reopened', 'Resubmitted'))
+     ORDER BY id DESC`,
     [username]
   );
-  return rows.map(formatSubmission);
+  return rows.map((r) => formatSubmission(r, (r.appraisal_cycle || DEFAULT_APPRAISAL_CYCLE) === DEFAULT_APPRAISAL_CYCLE ? fallbackAcad : null));
 }
 
 export async function getLatestSubmission(staffId) {
   const db = await getDbPool();
+  const [acadRows] = await db.query("SELECT * FROM faculty_academic_details WHERE username = ? LIMIT 1", [staffId]);
+  const fallbackAcad = acadRows[0] || null;
   const [rows] = await db.query(
     "SELECT * FROM submissions WHERE username = ? AND is_submitted = 1 ORDER BY id DESC LIMIT 1",
     [staffId]
@@ -298,12 +771,12 @@ export async function getLatestSubmission(staffId) {
       [staffId]
     );
     if (drafts.length === 0) return null;
-    return formatSubmission(drafts[0]);
+    return formatSubmission(drafts[0], fallbackAcad);
   }
-  return formatSubmission(rows[0]);
+  return formatSubmission(rows[0], fallbackAcad);
 }
 
-export async function getCombinedAppraisalDetails(staffId) {
+export async function getCombinedAppraisalDetails(staffId, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
   const [faculties] = await db.query("SELECT username, name, department, designation, role, email, phone FROM faculty WHERE username = ?", [staffId]);
   if (faculties.length === 0) return null;
@@ -311,25 +784,45 @@ export async function getCombinedAppraisalDetails(staffId) {
   const faculty = faculties[0];
 
   const [academic] = await db.query("SELECT * FROM faculty_academic_details WHERE username = ?", [staffId]);
-  const [submissions] = await db.query("SELECT * FROM submissions WHERE username = ? ORDER BY id DESC LIMIT 1", [staffId]);
-  const [hodEval] = await db.query("SELECT * FROM hod_evaluations WHERE username = ?", [staffId]);
+  const [submissions] = await db.query(
+    "SELECT * FROM submissions WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? ORDER BY id DESC LIMIT 1",
+    [staffId, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
+  );
+  const [hodEval] = await db.query(
+    `SELECT * FROM hod_evaluations
+     WHERE username = ?
+       AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
+       AND (? = 'LEGACY' OR COALESCE(is_legacy_snapshot, 0) = 0)
+     ORDER BY id DESC LIMIT 1`,
+    [staffId, DEFAULT_APPRAISAL_CYCLE, appraisalCycle, appraisalCycle]
+  );
+  let hodResponses = [];
+  if (hodEval[0]) {
+    const [respRows] = await db.query(
+      "SELECT * FROM hod_evaluation_responses WHERE evaluation_id = ? ORDER BY id ASC",
+      [hodEval[0].id]
+    );
+    hodResponses = respRows;
+  }
   const [principalEval] = await db.query("SELECT * FROM principal_evaluations WHERE username = ?", [staffId]);
   const [reviewerEval] = await db.query("SELECT * FROM reviewer_evaluations WHERE username = ?", [staffId]);
   const [deanVerify] = await db.query("SELECT * FROM dean_verifications WHERE username = ?", [staffId]);
 
   return {
     faculty,
+    appraisalCycle,
     academicDetails: academic[0] || null,
-    selfAppraisal: submissions.length > 0 ? formatSubmission(submissions[0]) : null,
-    hodEvaluation: hodEval[0] || null,
+    selfAppraisal: submissions.length > 0 ? formatSubmission(submissions[0], appraisalCycle === DEFAULT_APPRAISAL_CYCLE ? (academic[0] || null) : null) : null,
+    hodEvaluation: hodEval[0] ? { ...hodEval[0], responses: hodResponses } : null,
     principalEvaluation: principalEval[0] || null,
     reviewerEvaluation: reviewerEval[0] || null,
     deanVerification: deanVerify[0] || null,
   };
 }
 
-export async function getHodFacultyList(deptFilter, sessionUsername, sessionRole) {
+export async function getHodFacultyList(deptFilter, sessionUsername, sessionRole, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
   let department = deptFilter;
   if (!department && sessionRole === "hod") {
     const [fac] = await db.query("SELECT department FROM faculty WHERE username = ?", [sessionUsername]);
@@ -338,71 +831,274 @@ export async function getHodFacultyList(deptFilter, sessionUsername, sessionRole
   const [rows] = await db.query(
     `SELECT f.username, f.name, f.department, f.designation,
             COALESCE(s.is_submitted, 0) AS self_submitted, COALESCE(s.total_score, 0) AS self_score,
-            COALESCE(h.is_submitted, 0) AS hod_submitted, COALESCE(h.hpe, 0) AS hod_score
+            COALESCE(acs.status, COALESCE(s.submission_status, IF(s.is_submitted = 1, 'Submitted', 'Not Submitted'))) AS submission_status,
+            s.tutorship AS sub_tutorship,
+            acs.tutorship AS cycle_tutorship,
+            fad.tutorship AS acad_tutorship,
+            COALESCE(h.is_submitted, 0) AS hod_submitted,
+            COALESCE(h.hpe, 0) AS hod_score,
+            COALESCE(h.max_score, 100) AS hod_max_score,
+            COALESCE(h.percentage, 0) AS hod_percentage,
+            h.tutorship_category AS hod_tutorship_category,
+            h.question_set_version AS hod_question_set_version,
+            COALESCE(h.is_legacy_snapshot, 0) AS is_legacy_snapshot,
+            COALESCE(h.needs_review, 0) AS hod_needs_review, h.review_flag_reason AS hod_review_reason
      FROM faculty f
-     LEFT JOIN (SELECT username, is_submitted, total_score FROM submissions WHERE is_submitted = 1) s ON f.username = s.username
-     LEFT JOIN hod_evaluations h ON f.username = h.username
+     LEFT JOIN appraisal_cycle_status acs ON f.username = acs.username AND acs.appraisal_cycle = ?
+     LEFT JOIN submissions s ON s.id = (
+       SELECT s2.id FROM submissions s2
+       WHERE s2.username = f.username AND COALESCE(NULLIF(s2.appraisal_cycle, ''), ?) = ?
+       ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
+     )
+     LEFT JOIN faculty_academic_details fad ON f.username = fad.username
+     LEFT JOIN hod_evaluations h
+       ON f.username = h.username
+      AND COALESCE(NULLIF(h.appraisal_cycle, ''), ?) = ?
+      AND (? = 'LEGACY' OR COALESCE(h.is_legacy_snapshot, 0) = 0)
      WHERE (? IS NULL OR f.department = ?) AND f.role = 'faculty'
      ORDER BY f.name ASC`,
-    [department || null, department || null]
+    [cycle, DEFAULT_APPRAISAL_CYCLE, cycle, DEFAULT_APPRAISAL_CYCLE, cycle, cycle, department || null, department || null]
   );
-  return rows;
+
+  return rows.map((row) => {
+    const rawTutorship =
+      String(row.sub_tutorship || "").trim() ||
+      String(row.cycle_tutorship || "").trim() ||
+      (cycle === SERVICE_DEFAULT_CYCLE ? String(row.acad_tutorship || "").trim() : "");
+    const tutInfo = normalizeTutorshipCategory(rawTutorship);
+    return {
+      username: row.username,
+      name: row.name,
+      department: row.department,
+      designation: row.designation,
+      appraisal_cycle: cycle,
+      self_submitted: row.self_submitted,
+      self_score: row.self_score,
+      submission_status: row.submission_status,
+      tutorship_raw: rawTutorship,
+      tutorship_category: row.hod_tutorship_category || tutInfo.category,
+      tutorship_label: row.hod_tutorship_category
+        ? (normalizeTutorshipCategory(row.hod_tutorship_category).label || tutInfo.label)
+        : tutInfo.label,
+      tutorship_status: tutInfo.status,
+      hod_submitted: row.hod_submitted,
+      hod_score: Number(row.hod_score || 0),
+      hod_max_score: Number(row.hod_max_score || 100),
+      hod_percentage: Number(row.hod_percentage || 0),
+      hod_question_set_version: row.hod_question_set_version || "",
+      is_legacy_snapshot: Boolean(row.is_legacy_snapshot),
+      hod_needs_review: row.hod_needs_review,
+      hod_review_reason: row.hod_review_reason,
+    };
+  });
 }
 
 export async function saveHodEvaluation(body, evaluatorUsername) {
   const db = await getDbPool();
-  const { username, templateCode, answersJson, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, hpe, remarks, isSubmitted } = body || {};
+  const {
+    username,
+    appraisalCycle = DEFAULT_APPRAISAL_CYCLE,
+    tutorshipCategory = "",
+    tutorshipRaw = "",
+    questionSetVersion = "HOD_TUTOR_V2",
+    templateCode,
+    answersJson,
+    validatedResponses = [],
+    h1, h2, h3, h4, h5, h6,
+    h7, h8, h9, h10, h11, h12, h13,
+    hpe,
+    maxScore = 100,
+    percentage = 0,
+    remarks,
+    isSubmitted,
+  } = body || {};
   if (!username) throw new Error("Faculty username is required.");
 
-  const now = new Date().toISOString();
-  const [existing] = await db.query("SELECT id FROM hod_evaluations WHERE username = ?", [username]);
-
-  const payload = [
-    evaluatorUsername,
-    templateCode || "EVAL1",
-    answersJson || "[]",
-    h1 || "", h2 || "", h3 || "", h4 || "", h5 || "", h6 || "",
-    h7 || "", h8 || "", h9 || "", h10 || "", h11 || "", h12 || "", h13 || "",
-    Number(hpe || 0), remarks || "", isSubmitted ? 1 : 0, now, now, username
-  ];
-
-  if (existing.length > 0) {
-    await db.query(
-      `UPDATE hod_evaluations SET
-         evaluator_username=?, template_code=?, answers_json=?, h1=?, h2=?, h3=?, h4=?, h5=?, h6=?, h7=?, h8=?, h9=?, h10=?, h11=?, h12=?, h13=?,
-         hpe=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?
-       WHERE username=?`,
-      payload
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  if (cycle === "LEGACY") {
+    const err = new Error(
+      "Historical legacy HOD evaluations are read-only and cannot be modified. Switch to the active appraisal cycle (e.g., 2025-26) to evaluate this faculty member."
     );
-  } else {
-    await db.query(
-      `INSERT INTO hod_evaluations
-         (evaluator_username, template_code, answers_json, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, hpe, remarks, is_submitted, submitted_at, updated_at, username)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      payload
-    );
+    err.status = 403;
+    throw err;
   }
-  return username;
+  const now = new Date().toISOString();
+  const conn = await db.getConnection();
+
+  try {
+    await conn.beginTransaction();
+
+    const [existingRows] = await conn.query(
+      `SELECT * FROM hod_evaluations
+       WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? AND COALESCE(is_legacy_snapshot, 0) = 0
+       FOR UPDATE`,
+      [username, DEFAULT_APPRAISAL_CYCLE, cycle]
+    );
+    const existing = existingRows[0] || null;
+
+    if (existing && Number(existing.is_legacy_snapshot) === 1) {
+      const err = new Error(
+        "This historical legacy HOD evaluation is preserved in read-only mode to prevent overwriting finalized records from an earlier question set."
+      );
+      err.status = 403;
+      throw err;
+    }
+
+    if (existing && Number(existing.is_submitted) === 1 && Number(existing.needs_review) === 0) {
+      const err = new Error(
+        "HOD evaluation for this appraisal cycle is already submitted and locked."
+      );
+      err.status = 403;
+      throw err;
+    }
+
+    const effectiveTemplate = templateCode || tutorshipCategory || "NON_TUTOR";
+    const serializedAnswers = answersJson || JSON.stringify(validatedResponses || []);
+    const submittedAt = isSubmitted ? now : existing?.submitted_at || "";
+
+    let evaluationId;
+    if (existing) {
+      evaluationId = existing.id;
+      await conn.query(
+        `UPDATE hod_evaluations SET
+           evaluator_username=?, appraisal_cycle=?, template_code=?, tutorship_category=?, tutorship_raw=?,
+           question_set_version=?, answers_json=?, h1=?, h2=?, h3=?, h4=?, h5=?, h6=?, h7=?, h8=?, h9=?, h10=?, h11=?, h12=?, h13=?,
+           hpe=?, max_score=?, percentage=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?,
+           is_legacy_snapshot=0, needs_review=0, review_flag_reason=''
+         WHERE id=?`,
+        [
+          evaluatorUsername,
+          cycle,
+          effectiveTemplate,
+          tutorshipCategory,
+          tutorshipRaw,
+          questionSetVersion,
+          serializedAnswers,
+          h1 || "", h2 || "", h3 || "", h4 || "", h5 || "", h6 || "",
+          h7 || "", h8 || "", h9 || "", h10 || "", h11 || "", h12 || "", h13 || "",
+          Number(hpe || 0),
+          Number(maxScore || 0),
+          Number(percentage || 0),
+          remarks || "",
+          isSubmitted ? 1 : 0,
+          submittedAt,
+          now,
+          evaluationId,
+        ]
+      );
+    } else {
+      const [insRes] = await conn.query(
+        `INSERT INTO hod_evaluations
+           (username, evaluator_username, appraisal_cycle, template_code, tutorship_category, tutorship_raw,
+            question_set_version, answers_json, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13,
+            hpe, max_score, percentage, remarks, is_submitted, submitted_at, updated_at, is_legacy_snapshot)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          username,
+          evaluatorUsername,
+          cycle,
+          effectiveTemplate,
+          tutorshipCategory,
+          tutorshipRaw,
+          questionSetVersion,
+          serializedAnswers,
+          h1 || "", h2 || "", h3 || "", h4 || "", h5 || "", h6 || "",
+          h7 || "", h8 || "", h9 || "", h10 || "", h11 || "", h12 || "", h13 || "",
+          Number(hpe || 0),
+          Number(maxScore || 0),
+          Number(percentage || 0),
+          remarks || "",
+          isSubmitted ? 1 : 0,
+          submittedAt,
+          now,
+        ]
+      );
+      evaluationId = insRes.insertId;
+    }
+
+    if (Array.isArray(validatedResponses)) {
+      await conn.query("DELETE FROM hod_evaluation_responses WHERE evaluation_id = ?", [evaluationId]);
+      for (const r of validatedResponses) {
+        await conn.query(
+          `INSERT INTO hod_evaluation_responses
+             (evaluation_id, faculty_id, appraisal_cycle, hod_evaluator_id, tutorship_category,
+              question_id, question_code, question_text, selected_option_id, selected_option_text,
+              raw_score, applied_weightage, weighted_score, max_weighted_score, question_set_version,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            evaluationId,
+            username,
+            cycle,
+            evaluatorUsername,
+            tutorshipCategory,
+            r.questionId,
+            r.questionCode,
+            r.questionText,
+            r.selectedOptionId,
+            r.selectedOptionText,
+            Number(r.rawScore),
+            Number(r.appliedWeightage),
+            Number(r.weightedScore),
+            Number(r.maxWeightedScore),
+            r.questionSetVersion || questionSetVersion,
+            now,
+            now,
+          ]
+        );
+      }
+    }
+
+    await conn.commit();
+    return { username, evaluationId, appraisalCycle: cycle };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
-export async function getHodEvaluation(username) {
+export async function getHodEvaluation(username, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
-  const [rows] = await db.query("SELECT * FROM hod_evaluations WHERE username = ?", [username]);
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  if (cycle === "LEGACY") {
+    const [legacyRows] = await db.query(
+      `SELECT * FROM hod_evaluations
+       WHERE username = ? AND appraisal_cycle = 'LEGACY'
+       ORDER BY id DESC LIMIT 1`,
+      [username]
+    );
+    return legacyRows.length > 0 ? legacyRows[0] : null;
+  }
+  const [rows] = await db.query(
+    `SELECT * FROM hod_evaluations
+     WHERE username = ?
+       AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
+       AND COALESCE(is_legacy_snapshot, 0) = 0
+     ORDER BY id DESC LIMIT 1`,
+    [username, DEFAULT_APPRAISAL_CYCLE, cycle]
+  );
   return rows.length > 0 ? rows[0] : null;
 }
 
-export async function getPrincipalFacultyList(dept) {
+export async function getPrincipalFacultyList(dept, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
   const [rows] = await db.query(
     `SELECT f.username, f.name, f.department, f.designation,
             COALESCE(s.is_submitted, 0) AS self_submitted, COALESCE(s.total_score, 0) AS self_score,
-            COALESCE(p.is_submitted, 0) AS principal_submitted, COALESCE(p.total_score, 0) AS principal_score
+            COALESCE(acs.status, COALESCE(s.submission_status, IF(s.is_submitted = 1, 'Submitted', 'Not Submitted'))) AS submission_status,
+            COALESCE(p.is_submitted, 0) AS principal_submitted, COALESCE(p.total_score, 0) AS principal_score,
+            COALESCE(p.needs_review, 0) AS principal_needs_review, p.review_flag_reason AS principal_review_reason
      FROM faculty f
-     LEFT JOIN (SELECT username, is_submitted, total_score FROM submissions WHERE is_submitted = 1) s ON f.username = s.username
+     LEFT JOIN appraisal_cycle_status acs ON f.username = acs.username AND acs.appraisal_cycle = ?
+     LEFT JOIN submissions s ON s.id = (
+       SELECT s2.id FROM submissions s2 WHERE s2.username = f.username ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
+     )
      LEFT JOIN principal_evaluations p ON f.username = p.username
      WHERE f.department = ? AND f.role = 'faculty'
      ORDER BY f.name ASC`,
-    [dept]
+    [appraisalCycle, dept]
   );
   return rows;
 }
@@ -426,7 +1122,7 @@ export async function savePrincipalEvaluation(body, evaluatorUsername) {
     await db.query(
       `UPDATE principal_evaluations SET
          evaluator_username=?, p1=?, p2=?, p3=?, p4=?, p5=?, p6=?, p7=?, p8=?, p9=?, p10=?,
-         total_score=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?
+         total_score=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?, needs_review=0, review_flag_reason=''
        WHERE username=?`,
       payload
     );
@@ -447,18 +1143,23 @@ export async function getPrincipalEvaluation(username) {
   return rows.length > 0 ? rows[0] : null;
 }
 
-export async function getReviewerFacultyList(dept) {
+export async function getReviewerFacultyList(dept, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
   const [rows] = await db.query(
     `SELECT f.username, f.name, f.department, f.designation,
             COALESCE(s.is_submitted, 0) AS self_submitted, COALESCE(s.total_score, 0) AS self_score,
-            COALESCE(r.is_submitted, 0) AS reviewer_submitted, COALESCE(r.total_score, 0) AS reviewer_score
+            COALESCE(acs.status, COALESCE(s.submission_status, IF(s.is_submitted = 1, 'Submitted', 'Not Submitted'))) AS submission_status,
+            COALESCE(r.is_submitted, 0) AS reviewer_submitted, COALESCE(r.total_score, 0) AS reviewer_score,
+            COALESCE(r.needs_review, 0) AS reviewer_needs_review, r.review_flag_reason AS reviewer_review_reason
      FROM faculty f
-     LEFT JOIN (SELECT username, is_submitted, total_score FROM submissions WHERE is_submitted = 1) s ON f.username = s.username
+     LEFT JOIN appraisal_cycle_status acs ON f.username = acs.username AND acs.appraisal_cycle = ?
+     LEFT JOIN submissions s ON s.id = (
+       SELECT s2.id FROM submissions s2 WHERE s2.username = f.username ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
+     )
      LEFT JOIN reviewer_evaluations r ON f.username = r.username
      WHERE f.department = ? AND f.role = 'faculty'
      ORDER BY f.name ASC`,
-    [dept]
+    [appraisalCycle, dept]
   );
   return rows;
 }
@@ -482,7 +1183,7 @@ export async function saveReviewerEvaluation(body, evaluatorUsername) {
     await db.query(
       `UPDATE reviewer_evaluations SET
          evaluator_username=?, r1=?, r2=?, r3=?, r4=?, r5=?, r6=?, r7=?, r8=?, r9=?, r10=?,
-         total_score=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?
+         total_score=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?, needs_review=0, review_flag_reason=''
        WHERE username=?`,
       payload
     );
@@ -503,19 +1204,32 @@ export async function getReviewerEvaluation(username) {
   return rows.length > 0 ? rows[0] : null;
 }
 
-export async function getDeanFacultyList(dept) {
+export async function getDeanFacultyList(dept, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
   let query = `
     SELECT f.username, f.name, f.department, f.designation, f.role,
            s.id AS submission_id,
            COALESCE(s.is_submitted, 0) AS self_submitted, COALESCE(s.total_score, 0) AS self_score, COALESCE(s.max_score, 0) AS max_score,
-           IF(s.is_verified = 1, 'VERIFIED', 'NOT SUBMITTED') AS verification_status,
-           COALESCE(s.is_verified, 0) AS is_verified, s.verified_by, s.verified_at, s.verification_remarks
+           COALESCE(acs.status, COALESCE(s.submission_status, IF(s.is_submitted = 1, 'Submitted', 'Not Submitted'))) AS submission_status,
+           COALESCE(acs.submitted_at, s.submitted_at, '') AS submitted_at,
+           COALESCE(acs.reopened_at, s.reopened_at, '') AS reopened_at,
+           COALESCE(acs.reopened_by, s.reopened_by, '') AS reopened_by,
+           COALESCE(acs.reopen_reason, s.reopen_reason, '') AS reopen_reason,
+           COALESCE(acs.resubmitted_at, s.resubmitted_at, '') AS resubmitted_at,
+           COALESCE(acs.reopen_count, s.reopen_count, 0) AS reopen_count,
+           IF(s.is_verified = 1, 'VERIFIED', COALESCE(acs.status, IF(s.is_submitted = 1, 'Submitted', 'NOT SUBMITTED'))) AS verification_status,
+           COALESCE(s.is_verified, 0) AS is_verified, s.verified_by, s.verified_at, s.verification_remarks,
+           COALESCE(dv.needs_review, s.needs_eval_review, 0) AS needs_review,
+           COALESCE(dv.review_flag_reason, '') AS review_flag_reason
     FROM faculty f
-    LEFT JOIN (SELECT * FROM submissions WHERE is_submitted = 1) s ON f.username = s.username
+    LEFT JOIN appraisal_cycle_status acs ON f.username = acs.username AND acs.appraisal_cycle = ?
+    LEFT JOIN submissions s ON s.id = (
+      SELECT s2.id FROM submissions s2 WHERE s2.username = f.username ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
+    )
+    LEFT JOIN dean_verifications dv ON f.username = dv.username
     WHERE f.role != 'admin'
   `;
-  const params = [];
+  const params = [appraisalCycle];
 
   if (dept && dept.toUpperCase() !== "ALL") {
     query += ` AND (
@@ -662,11 +1376,12 @@ export async function getVadminAppraisalDetails(username) {
   } : null;
 
   const [subRows] = await db.query(
-    "SELECT * FROM submissions WHERE username = ? AND is_submitted = 1 ORDER BY id DESC LIMIT 1",
+    "SELECT * FROM submissions WHERE username = ? ORDER BY is_submitted DESC, id DESC LIMIT 1",
     [username]
   );
-  const submission = subRows.length > 0 ? formatSubmission(subRows[0]) : null;
+  const submission = subRows.length > 0 ? formatSubmission(subRows[0], acadRows[0] || null) : null;
   const questions = await loadSubmissionQuestions(username, faculty.department, faculty.designation);
+  const [deanRows] = await db.query("SELECT needs_review, review_flag_reason FROM dean_verifications WHERE username = ?", [username]);
 
   return {
     faculty,
@@ -674,7 +1389,9 @@ export async function getVadminAppraisalDetails(username) {
     submission,
     questions,
     isVerified: submission ? Boolean(submission.isVerified) : false,
-    verificationStatus: submission && submission.isVerified ? "VERIFIED" : "PENDING",
+    needsReview: Boolean(deanRows[0]?.needs_review || submission?.needsEvalReview),
+    reviewFlagReason: deanRows[0]?.review_flag_reason || "",
+    verificationStatus: submission && submission.isVerified ? "VERIFIED" : (submission?.submissionStatus === "Reopened" ? "REOPENED" : "PENDING"),
     verifiedBy: submission?.verifiedBy || "",
     verifiedAt: submission?.verifiedAt || "",
     verificationRemarks: submission?.verificationRemarks || "",
@@ -693,8 +1410,9 @@ export async function saveVadminAppraisalResponses(username, answers) {
     throw err;
   }
   const submission = subRows[0];
+  const [deanCheck] = await db.query("SELECT needs_review FROM dean_verifications WHERE username = ?", [username]);
 
-  if (submission.is_verified === 1) {
+  if (submission.is_verified === 1 && !deanCheck[0]?.needs_review) {
     const err = new Error("Cannot modify an appraisal that has already been verified.");
     err.status = 403;
     throw err;
@@ -787,8 +1505,9 @@ export async function saveDeanVerification({ username, remarks, pendingAnswers, 
     throw err;
   }
   const submission = subRows[0];
+  const [existingDeanRows] = await db.query("SELECT id, needs_review FROM dean_verifications WHERE username = ?", [username]);
 
-  if (submission.is_verified === 1) {
+  if (submission.is_verified === 1 && !existingDeanRows[0]?.needs_review) {
     const err = new Error("This appraisal has already been verified and cannot be verified again.");
     err.status = 400;
     throw err;
@@ -849,18 +1568,18 @@ export async function saveDeanVerification({ username, remarks, pendingAnswers, 
   const [existingDean] = await db.query("SELECT id FROM dean_verifications WHERE username = ?", [username]);
   if (existingDean.length > 0) {
     await db.query(
-      "UPDATE dean_verifications SET verifier_username=?, is_verified=1, remarks=?, verified_at=? WHERE username=?",
+      "UPDATE dean_verifications SET verifier_username=?, is_verified=1, remarks=?, verified_at=?, needs_review=0, review_flag_reason='' WHERE username=?",
       [verifier, remarks || "", now, username]
     );
   } else {
     await db.query(
-      "INSERT INTO dean_verifications (verifier_username, is_verified, remarks, verified_at, username) VALUES (?, 1, ?, ?, ?)",
+      "INSERT INTO dean_verifications (verifier_username, is_verified, remarks, verified_at, needs_review, review_flag_reason, username) VALUES (?, 1, ?, ?, 0, '', ?)",
       [verifier, remarks || "", now, username]
     );
   }
 
   await db.query(
-    "UPDATE submissions SET is_verified=1, verified_by=?, verification_remarks=?, verified_at=? WHERE id=?",
+    "UPDATE submissions SET is_verified=1, verified_by=?, verification_remarks=?, verified_at=?, needs_eval_review=0 WHERE id=?",
     [verifier, remarks || "", now, submission.id]
   );
 
@@ -883,15 +1602,173 @@ export async function getDeanVerification(username) {
   return rows.length > 0 ? rows[0] : null;
 }
 
-export async function resetSubmissionStatus(username) {
+export async function reopenSubmission({
+  username,
+  actorUsername,
+  actorRole,
+  reason,
+  appraisalCycle = DEFAULT_APPRAISAL_CYCLE,
+}) {
+  if (actorRole !== "admin" && actorRole !== "vadmin") {
+    const err = new Error("Not authorized to reopen faculty appraisals.");
+    err.status = 403;
+    throw err;
+  }
+
+  const trimmedReason = String(reason || "").trim();
+  if (!trimmedReason) {
+    const err = new Error("A reason is required to reopen an appraisal.");
+    err.status = 400;
+    throw err;
+  }
+
   const db = await getDbPool();
-  await db.query("DELETE FROM submissions WHERE username = ?", [username]);
-  await db.query("DELETE FROM hod_evaluations WHERE username = ?", [username]);
-  await db.query("DELETE FROM dean_verifications WHERE username = ?", [username]);
+  const [faculties] = await db.query("SELECT username, name, department, designation, role FROM faculty WHERE username = ?", [username]);
+  if (faculties.length === 0) {
+    const err = new Error("Faculty member not found.");
+    err.status = 404;
+    throw err;
+  }
+  const faculty = faculties[0];
+  if (faculty.username === "admin" || faculty.role === "admin") {
+    const err = new Error("Cannot reopen administrator accounts.");
+    err.status = 403;
+    throw err;
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [subRows] = await conn.query(
+      `SELECT * FROM submissions
+       WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
+       ORDER BY is_submitted DESC, id DESC LIMIT 1 FOR UPDATE`,
+      [username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
+    );
+    const submission = subRows[0] || null;
+    const previousStatus = deriveSubmissionStatus(submission);
+
+    if (!submission || (previousStatus === "Not Submitted" && Number(submission.is_submitted) !== 1)) {
+      const err = new Error("Cannot reopen an appraisal that has not been submitted yet.");
+      err.status = 400;
+      throw err;
+    }
+
+    if (previousStatus === "Reopened") {
+      const err = new Error("This appraisal is already reopened and awaiting faculty resubmission.");
+      err.status = 400;
+      throw err;
+    }
+
+    const now = new Date().toISOString();
+    const newReopenCount = Number(submission.reopen_count || 0) + 1;
+    const flagReason = `Self-appraisal reopened by ${actorUsername} (${actorRole}): ${trimmedReason}`;
+
+    // Preserve existing HOD, Principal, Reviewer, and Dean evaluations — flag them for review instead of deleting
+    const [hRes] = await conn.query(
+      "UPDATE hod_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? AND COALESCE(is_legacy_snapshot, 0) = 0",
+      [flagReason, username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
+    );
+    const [pRes] = await conn.query(
+      "UPDATE principal_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
+      [flagReason, username]
+    );
+    const [rRes] = await conn.query(
+      "UPDATE reviewer_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
+      [flagReason, username]
+    );
+    const [dRes] = await conn.query(
+      "UPDATE dean_verifications SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
+      [flagReason, username]
+    );
+
+    const flaggedEvaluations = {
+      hod: hRes.affectedRows > 0,
+      principal: pRes.affectedRows > 0,
+      reviewer: rRes.affectedRows > 0,
+      dean: dRes.affectedRows > 0,
+    };
+    const anyEvalFlagged =
+      flaggedEvaluations.hod || flaggedEvaluations.principal || flaggedEvaluations.reviewer || flaggedEvaluations.dean ? 1 : 0;
+
+    await conn.query(
+      `UPDATE submissions SET
+         submission_status = 'Reopened',
+         is_submitted = 0,
+         is_draft = 1,
+         reopened_at = ?,
+         reopened_by = ?,
+         reopen_reason = ?,
+         reopen_count = ?,
+         needs_eval_review = ?,
+         appraisal_cycle = ?
+       WHERE id = ?`,
+      [now, actorUsername, trimmedReason, newReopenCount, anyEvalFlagged, appraisalCycle, submission.id]
+    );
+
+    await syncCycleStatus(conn, {
+      username,
+      appraisalCycle,
+      submissionId: submission.id,
+      status: "Reopened",
+      submittedAt: submission.submitted_at || "",
+      reopenedAt: now,
+      reopenedBy: actorUsername,
+      reopenReason: trimmedReason,
+      resubmittedAt: submission.resubmitted_at || "",
+      reopenCount: newReopenCount,
+      updatedAt: now,
+    });
+
+    await recordSubmissionAudit(conn, {
+      submissionId: submission.id,
+      username,
+      appraisalCycle,
+      action: "REOPENED",
+      previousStatus,
+      newStatus: "Reopened",
+      actorUsername,
+      actorRole,
+      reason: trimmedReason,
+      metadata: {
+        reopenCount: newReopenCount,
+        preservedScore: submission.api_score ?? submission.total_score ?? 0,
+        flaggedEvaluations,
+      },
+      createdAt: now,
+    });
+
+    await conn.commit();
+
+    return {
+      ok: true,
+      username,
+      appraisalCycle,
+      previousStatus,
+      submissionStatus: "Reopened",
+      reopenedAt: now,
+      reopenedBy: actorUsername,
+      reopenReason: trimmedReason,
+      reopenCount: newReopenCount,
+      flaggedEvaluations,
+    };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function resetSubmissionStatus(username, actorUsername = "admin", actorRole = "admin", reason = "Reopened by administrator") {
+  return reopenSubmission({ username, actorUsername, actorRole, reason });
 }
 
 export async function resetAllFacultySubmissionsAndScores() {
   const db = await getDbPool();
+  await db.query("DELETE FROM submission_audit_logs");
+  await db.query("DELETE FROM appraisal_cycle_status");
   await db.query("DELETE FROM submissions");
   await db.query("DELETE FROM hod_evaluations");
   await db.query("DELETE FROM principal_evaluations");
@@ -902,24 +1779,25 @@ export async function resetAllFacultySubmissionsAndScores() {
 
 export async function getAdminSubmissions(department, designation) {
   const db = await getDbPool();
+  const baseFilter = "(is_submitted = 1 OR submission_status IN ('Submitted', 'Reopened', 'Resubmitted'))";
   let rows;
   if (department && designation) {
     [rows] = await db.query(
-      "SELECT * FROM submissions WHERE department = ? AND designation = ? ORDER BY id DESC",
+      `SELECT * FROM submissions WHERE ${baseFilter} AND department = ? AND designation = ? ORDER BY id DESC`,
       [department, designation]
     );
   } else if (department) {
     [rows] = await db.query(
-      "SELECT * FROM submissions WHERE department = ? ORDER BY id DESC",
+      `SELECT * FROM submissions WHERE ${baseFilter} AND department = ? ORDER BY id DESC`,
       [department]
     );
   } else if (designation) {
     [rows] = await db.query(
-      "SELECT * FROM submissions WHERE designation = ? ORDER BY id DESC",
+      `SELECT * FROM submissions WHERE ${baseFilter} AND designation = ? ORDER BY id DESC`,
       [designation]
     );
   } else {
-    [rows] = await db.query("SELECT * FROM submissions ORDER BY id DESC");
+    [rows] = await db.query(`SELECT * FROM submissions WHERE ${baseFilter} ORDER BY id DESC`);
   }
   return rows.map(formatSubmission);
 }

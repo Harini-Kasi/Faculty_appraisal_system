@@ -10,7 +10,17 @@ export default function StaffQuestionCard({
   disabled = false,
 }) {
   const selectedOption = question.options?.find((o) => String(o.id) === String(answer?.optionId));
-  const selectedScore = selectedOption ? String(selectedOption.score) : "0";
+  const hasSnapshotFallback = !selectedOption && Boolean(answer?.savedOptionLabel);
+  const selectValue = selectedOption
+    ? String(selectedOption.id)
+    : hasSnapshotFallback
+    ? "__saved_snapshot__"
+    : String(answer?.optionId ?? "");
+  const selectedScore = selectedOption
+    ? String(selectedOption.score)
+    : answer?.savedScore !== undefined && answer?.savedScore !== null
+    ? String(answer.savedScore)
+    : "0";
   const maxScore = question.options?.length ? Math.max(...question.options.map((o) => o.score), 0) : 0;
 
   return (
@@ -24,13 +34,16 @@ export default function StaffQuestionCard({
           <label className="col-label">Performance Rating</label>
           <select
             className="input-styled pdf-select"
-            value={answer?.optionId ?? ""}
+            value={selectValue}
             disabled={disabled}
             onChange={(e) => onSelectChange && onSelectChange(question.id, e.target.value)}
           >
             <option value="" disabled>
               Select Rating
             </option>
+            {hasSnapshotFallback && (
+              <option value="__saved_snapshot__">{answer.savedOptionLabel}</option>
+            )}
             {question.options?.map((opt) => (
               <option key={opt.id} value={opt.id}>
                 {opt.text}
@@ -48,11 +61,11 @@ export default function StaffQuestionCard({
 
         <div className="question-col evidence-col">
           <label className="col-label">Evidence Details</label>
-          <input
-            type="text"
-            className="input-styled pdf-evidence-input"
+          <textarea
+            rows={2}
+            className="input-styled pdf-evidence-textarea"
             placeholder="Enter evidence details here..."
-            value={answer?.evidence || ""}
+            value={answer?.evidence ?? ""}
             disabled={disabled}
             readOnly={disabled}
             onChange={(e) => onEvidenceChange && onEvidenceChange(question.id, e.target.value)}

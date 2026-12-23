@@ -2,30 +2,127 @@ import * as SelfAppraisalModel from "../models/SelfAppraisal.js";
 
 export async function saveDraft(req, res) {
   try {
-    const { answers, details } = req.body || {};
-    const result = await SelfAppraisalModel.saveDraftSubmission(req.session.username, answers, details);
+    const { answers, details, appraisalCycle, additionalAchievements } = req.body || {};
+    const result = await SelfAppraisalModel.saveDraftSubmission(
+      req.session.username,
+      answers,
+      details,
+      appraisalCycle,
+      additionalAchievements
+    );
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message || "Failed to save draft." });
+    res.status(err.status || 400).json({ error: err.message || "Failed to save draft." });
   }
 }
 
 export async function getDraft(req, res) {
   try {
-    const draft = await SelfAppraisalModel.getDraftSubmission(req.session.username);
+    const draft = await SelfAppraisalModel.getDraftSubmission(req.session.username, req.query.cycle);
     res.json(draft);
   } catch (err) {
     res.status(500).json({ error: "Error fetching appraisal draft." });
   }
 }
 
+export async function getAppraisalCycles(req, res) {
+  try {
+    const data = await SelfAppraisalModel.getFacultyAppraisalCycles(req.session.username);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: "Error fetching appraisal cycles." });
+  }
+}
+
 export async function submitAppraisal(req, res) {
   try {
-    const { answers, details } = req.body || {};
-    const result = await SelfAppraisalModel.processSubmission(req.session.username, answers, details);
+    const { answers, details, appraisalCycle, additionalAchievements } = req.body || {};
+    const result = await SelfAppraisalModel.processSubmission(req.session.username, answers, details, {
+      actorUsername: req.session.username,
+      actorRole: req.session.role || "faculty",
+      appraisalCycle,
+      additionalAchievements,
+    });
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message || "Failed to submit appraisal." });
+    res.status(err.status || 400).json({ error: err.message || "Failed to submit appraisal." });
+  }
+}
+
+export async function getAppraisalStatus(req, res) {
+  const targetUsername = req.params.username || req.query.username || req.session.username;
+  const role = req.session.role;
+  const allowedViewerRoles = ["admin", "vadmin", "principal", "radmin", "hod"];
+  if (targetUsername !== req.session.username && !allowedViewerRoles.includes(role)) {
+    return res.status(403).json({ error: "Not authorized for this action." });
+  }
+
+  try {
+    const statusData = await SelfAppraisalModel.getAppraisalStatus(targetUsername, req.query.cycle);
+    if (!statusData) {
+      return res.status(404).json({ error: "Faculty record not found." });
+    }
+    if (role === "hod" && targetUsername !== req.session.username) {
+      const hodStatus = await SelfAppraisalModel.getAppraisalStatus(req.session.username, req.query.cycle);
+      if (hodStatus?.faculty?.department !== statusData.faculty.department) {
+        return res.status(403).json({ error: "Not authorized for this action." });
+      }
+    }
+    res.json(statusData);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Error fetching appraisal status." });
+  }
+}
+
+export async function reopenAppraisal(req, res) {
+  if (req.session.role !== "admin" && req.session.role !== "vadmin") {
+    return res.status(403).json({ error: "Not authorized for this action." });
+  }
+  const { username, reason, appraisalCycle } = req.body || {};
+  if (!username) {
+    return res.status(400).json({ error: "Faculty username is required." });
+  }
+
+  try {
+    const result = await SelfAppraisalModel.reopenSubmission({
+      username,
+      actorUsername: req.session.username,
+      actorRole: req.session.role,
+      reason,
+      appraisalCycle,
+    });
+    res.json({
+      ...result,
+      message: `Appraisal for ${username} has been reopened.`,
+    });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message || "Failed to reopen appraisal." });
+  }
+}
+
+export async function getSubmissionAudit(req, res) {
+  const targetUsername = req.params.username;
+  const role = req.session.role;
+  const allowedViewerRoles = ["admin", "vadmin", "principal", "radmin", "hod"];
+  if (targetUsername !== req.session.username && !allowedViewerRoles.includes(role)) {
+    return res.status(403).json({ error: "Not authorized for this action." });
+  }
+
+  try {
+    if (role === "hod" && targetUsername !== req.session.username) {
+      const [hodStatus, targetStatus] = await Promise.all([
+        SelfAppraisalModel.getAppraisalStatus(req.session.username, req.query.cycle),
+        SelfAppraisalModel.getAppraisalStatus(targetUsername, req.query.cycle),
+      ]);
+      if (!targetStatus) return res.status(404).json({ error: "Faculty record not found." });
+      if (hodStatus?.faculty?.department !== targetStatus.faculty.department) {
+        return res.status(403).json({ error: "Not authorized for this action." });
+      }
+    }
+    const history = await SelfAppraisalModel.getSubmissionAuditHistory(targetUsername, req.query.cycle);
+    res.json(history);
+  } catch (err) {
+    res.status(500).json({ error: "Error fetching submission audit history." });
   }
 }
 

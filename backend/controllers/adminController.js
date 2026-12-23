@@ -19,14 +19,26 @@ export async function clearFacultyData(req, res) {
 }
 
 export async function resetSubmission(req, res) {
-  const { username } = req.body || {};
+  if (req.session.role !== "admin" && req.session.role !== "vadmin") {
+    return res.status(403).json({ error: "Not authorized for this action." });
+  }
+  const { username, reason, appraisalCycle } = req.body || {};
   if (!username) return res.status(400).json({ error: "Username is required." });
 
   try {
-    await SelfAppraisalModel.resetSubmissionStatus(username);
-    res.json({ ok: true, message: `Appraisal submission for ${username} has been re-opened.` });
+    const result = await SelfAppraisalModel.reopenSubmission({
+      username,
+      actorUsername: req.session.username,
+      actorRole: req.session.role,
+      reason,
+      appraisalCycle,
+    });
+    res.json({
+      ...result,
+      message: `Appraisal submission for ${username} has been re-opened.`,
+    });
   } catch (err) {
-    res.status(500).json({ error: "Error resetting submission status." });
+    res.status(err.status || 400).json({ error: err.message || "Error reopening submission." });
   }
 }
 
@@ -173,6 +185,14 @@ export async function getAdminStaffList(req, res) {
       department: f.department,
       designation: f.designation,
       role: f.role,
+      submissionStatus: f.submissionStatus || "Not Submitted",
+      submittedAt: f.submittedAt || "",
+      reopenedAt: f.reopenedAt || "",
+      reopenedBy: f.reopenedBy || "",
+      reopenReason: f.reopenReason || "",
+      resubmittedAt: f.resubmittedAt || "",
+      reopenCount: Number(f.reopenCount || 0),
+      isVerified: Boolean(f.isVerified),
     })));
   } catch (err) {
     res.status(500).json({ error: "Error fetching staff list." });

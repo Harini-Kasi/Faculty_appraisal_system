@@ -76,7 +76,7 @@ export default function AdminDashboard() {
             <QuestionBuilderTab />
           </div>
           <div className={activeView === "submissions" ? "" : "hidden"}>
-            <SubmissionsTab refreshKey={submissionsRefreshKey} />
+            <SubmissionsTab refreshKey={submissionsRefreshKey} canReopen={true} />
           </div>
           <div className={activeView === "faculty_mgmt" ? "" : "hidden"}>
             <FacultyManagementTab />

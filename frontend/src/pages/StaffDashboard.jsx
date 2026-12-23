@@ -145,7 +145,7 @@ export default function StaffDashboard() {
 
           {(userRole === "principal" || userRole === "radmin" || userRole === "vadmin") && (
             <div className={activeTab === "submissions" ? "" : "hidden"}>
-              <SubmissionsTab refreshKey={historyRefreshKey} />
+              <SubmissionsTab refreshKey={historyRefreshKey} canReopen={userRole === "vadmin"} />
             </div>
           )}
 

@@ -1,5 +1,6 @@
 import React from "react";
 import { useAuth } from "../../context/AuthContext";
+import { designationLabel } from "../../utils/storage";
 
 const FIELDS = [
   { key: "areaOfSpecialization", label: "Area of Specialization", type: "text", placeholder: "e.g. Artificial Intelligence" },
@@ -68,7 +69,7 @@ export default function FacultyDetailsForm({
           </div>
           <div className="field-group">
             <label>Designation</label>
-            <input className="input-styled" value={facultyInfo.designation || ""} disabled readOnly />
+            <input className="input-styled" value={designationLabel(facultyInfo.designation || "")} disabled readOnly />
           </div>
         </div>
       )}
@@ -104,7 +105,7 @@ export default function FacultyDetailsForm({
                   min={field.type === "number" ? "0" : undefined}
                   step={field.type === "number" ? "1" : undefined}
                   className={`input-styled ${errorKeys?.has(field.key) ? "input-error" : ""}`}
-                  value={details[field.key] || ""}
+                  value={details[field.key] ?? ""}
                   disabled={disabled || readOnly}
                   readOnly={readOnly}
                   onChange={(e) => onChange && onChange(field.key, e.target.value)}

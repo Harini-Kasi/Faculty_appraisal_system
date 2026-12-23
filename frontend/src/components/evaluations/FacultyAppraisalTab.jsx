@@ -536,6 +536,39 @@ export default function FacultyAppraisalTab() {
                     </div>
                   </div>
 
+                  {/* Additional Achievements Card (Read-Only for Evaluators) */}
+                  {(submission.additionalAchievements || academicDetails?.achievements) && (
+                    <div className="card details-card" style={{ padding: "1.5rem" }}>
+                      <h3
+                        style={{
+                          margin: "0 0 0.85rem 0",
+                          fontSize: "1.05rem",
+                          fontWeight: "700",
+                          color: "var(--primary-color)",
+                          borderBottom: "1px solid var(--border-color)",
+                          paddingBottom: "0.5rem",
+                        }}
+                      >
+                        Additional Achievements
+                      </h3>
+                      <div
+                        style={{
+                          whiteSpace: "pre-wrap",
+                          lineHeight: 1.55,
+                          fontSize: "0.9rem",
+                          background: "var(--bg-secondary)",
+                          padding: "0.9rem 1rem",
+                          borderRadius: "8px",
+                          border: "1px solid var(--border-color)",
+                          maxHeight: "220px",
+                          overflowY: "auto",
+                        }}
+                      >
+                        {submission.additionalAchievements || academicDetails?.achievements}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Academic Performance Index (API) Summary Card at the Bottom */}
                   <div
                     className="card details-card"

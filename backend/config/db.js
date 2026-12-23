@@ -217,6 +217,33 @@ export async function initDb() {
   try {
     await db.query("ALTER TABLE submissions ADD COLUMN api_score DOUBLE NOT NULL DEFAULT 0");
   } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26'");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN submission_status VARCHAR(32) NOT NULL DEFAULT 'Not Submitted'");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN reopened_at VARCHAR(100) DEFAULT ''");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN reopened_by VARCHAR(100) DEFAULT ''");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN reopen_reason TEXT");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN resubmitted_at VARCHAR(100) DEFAULT ''");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN reopen_count INT NOT NULL DEFAULT 0");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN needs_eval_review INT NOT NULL DEFAULT 0");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE submissions ADD COLUMN additional_achievements LONGTEXT");
+  } catch {}
 
   // 9. HOD Evaluations Table
   await db.query(`
@@ -243,6 +270,89 @@ export async function initDb() {
   try {
     await db.query("ALTER TABLE hod_evaluations ADD COLUMN answers_json LONGTEXT");
   } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN needs_review INT NOT NULL DEFAULT 0");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN review_flag_reason TEXT");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26'");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN tutorship_category VARCHAR(32) DEFAULT ''");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN tutorship_raw VARCHAR(255) DEFAULT ''");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN question_set_version VARCHAR(32) DEFAULT 'LEGACY_EVAL1'");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN max_score DECIMAL(8,2) NOT NULL DEFAULT 100.00");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN percentage DECIMAL(8,2) NOT NULL DEFAULT 0.00");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations ADD COLUMN is_legacy_snapshot TINYINT(1) NOT NULL DEFAULT 0");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE hod_evaluations MODIFY COLUMN hpe DECIMAL(8,2) DEFAULT 0.00");
+  } catch {}
+
+  // Ensure composite unique key (username, appraisal_cycle) exists BEFORE dropping legacy single-column UNIQUE(username)
+  try {
+    const [existingCycleIdx] = await db.query(
+      `SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'hod_evaluations' AND INDEX_NAME = 'uniq_hod_eval_user_cycle'`
+    );
+    if (existingCycleIdx.length === 0) {
+      await db.query("ALTER TABLE hod_evaluations ADD UNIQUE KEY uniq_hod_eval_user_cycle (username, appraisal_cycle)");
+    }
+    const [singleUserIdx] = await db.query(
+      `SELECT DISTINCT s.INDEX_NAME
+       FROM INFORMATION_SCHEMA.STATISTICS s
+       WHERE s.TABLE_SCHEMA = DATABASE()
+         AND s.TABLE_NAME = 'hod_evaluations'
+         AND s.NON_UNIQUE = 0
+         AND s.INDEX_NAME != 'PRIMARY'
+         AND s.INDEX_NAME != 'uniq_hod_eval_user_cycle'
+         AND s.COLUMN_NAME = 'username'
+         AND (SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS s2
+              WHERE s2.TABLE_SCHEMA = DATABASE() AND s2.TABLE_NAME = 'hod_evaluations' AND s2.INDEX_NAME = s.INDEX_NAME) = 1`
+    );
+    for (const idxRow of singleUserIdx) {
+      await db.query(`ALTER TABLE hod_evaluations DROP INDEX \`${idxRow.INDEX_NAME}\``);
+    }
+  } catch (err) {
+    console.warn("Warning migrating hod_evaluations cycle index:", err.message);
+  }
+
+  // Flag legacy aggregate HOD evaluations (without per-question responses) for admin review without overwriting scores,
+  // and segregate them under appraisal_cycle = 'LEGACY' so current cycle (2025-26) dynamic evaluations are never blocked.
+  await db.query(`
+    UPDATE hod_evaluations
+    SET question_set_version = 'LEGACY_EVAL1',
+        is_legacy_snapshot = 1,
+        needs_review = CASE WHEN needs_review = 0 THEN 1 ELSE needs_review END,
+        review_flag_reason = CASE
+          WHEN review_flag_reason IS NULL OR review_flag_reason = ''
+            THEN 'Legacy aggregate HOD evaluation recorded under prior question set; preserved for administrative review.'
+          ELSE review_flag_reason
+        END
+    WHERE answers_json IS NULL AND is_submitted = 1 AND is_legacy_snapshot = 0
+  `);
+
+  await db.query(`
+    UPDATE hod_evaluations h
+    LEFT JOIN hod_evaluations existing_legacy
+      ON existing_legacy.username = h.username AND existing_legacy.appraisal_cycle = 'LEGACY'
+    SET h.appraisal_cycle = 'LEGACY'
+    WHERE h.is_legacy_snapshot = 1
+      AND h.appraisal_cycle != 'LEGACY'
+      AND existing_legacy.id IS NULL
+  `);
 
   // 10. Principal Evaluations Table
   await db.query(`
@@ -260,6 +370,12 @@ export async function initDb() {
       FOREIGN KEY (username) REFERENCES faculty(username) ON DELETE CASCADE
     ) ENGINE=InnoDB;
   `);
+  try {
+    await db.query("ALTER TABLE principal_evaluations ADD COLUMN needs_review INT NOT NULL DEFAULT 0");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE principal_evaluations ADD COLUMN review_flag_reason TEXT");
+  } catch {}
 
   // 11. Reviewer (RAdmin) Evaluations Table
   await db.query(`
@@ -277,6 +393,12 @@ export async function initDb() {
       FOREIGN KEY (username) REFERENCES faculty(username) ON DELETE CASCADE
     ) ENGINE=InnoDB;
   `);
+  try {
+    await db.query("ALTER TABLE reviewer_evaluations ADD COLUMN needs_review INT NOT NULL DEFAULT 0");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE reviewer_evaluations ADD COLUMN review_flag_reason TEXT");
+  } catch {}
 
   // 12. Dean (VAdmin) Verifications Table
   await db.query(`
@@ -289,6 +411,98 @@ export async function initDb() {
       verified_at VARCHAR(100),
       FOREIGN KEY (username) REFERENCES faculty(username) ON DELETE CASCADE
     ) ENGINE=InnoDB;
+  `);
+  try {
+    await db.query("ALTER TABLE dean_verifications ADD COLUMN needs_review INT NOT NULL DEFAULT 0");
+  } catch {}
+  try {
+    await db.query("ALTER TABLE dean_verifications ADD COLUMN review_flag_reason TEXT");
+  } catch {}
+
+  // 12b. Per-Faculty & Appraisal Cycle Submission Status Table
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS appraisal_cycle_status (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      username VARCHAR(50) NOT NULL,
+      appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26',
+      submission_id INT NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'Not Submitted',
+      submitted_at VARCHAR(100) DEFAULT '',
+      reopened_at VARCHAR(100) DEFAULT '',
+      reopened_by VARCHAR(100) DEFAULT '',
+      reopen_reason TEXT,
+      resubmitted_at VARCHAR(100) DEFAULT '',
+      reopen_count INT NOT NULL DEFAULT 0,
+      tutorship VARCHAR(255) DEFAULT '',
+      updated_at VARCHAR(100) NOT NULL,
+      UNIQUE KEY uniq_faculty_cycle (username, appraisal_cycle),
+      FOREIGN KEY (username) REFERENCES faculty(username) ON DELETE CASCADE
+    ) ENGINE=InnoDB;
+  `);
+
+  try {
+    await db.query("ALTER TABLE appraisal_cycle_status ADD COLUMN tutorship VARCHAR(255) DEFAULT ''");
+  } catch {}
+
+  // 12c. Immutable Submission / Reopen / Resubmission Audit Trail Table
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS submission_audit_logs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      submission_id INT NULL,
+      username VARCHAR(50) NOT NULL,
+      appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26',
+      action VARCHAR(50) NOT NULL,
+      previous_status VARCHAR(32) DEFAULT '',
+      new_status VARCHAR(32) NOT NULL,
+      actor_username VARCHAR(50) NOT NULL,
+      actor_role VARCHAR(32) NOT NULL,
+      reason TEXT,
+      metadata_json LONGTEXT,
+      created_at VARCHAR(100) NOT NULL,
+      INDEX idx_audit_user_cycle (username, appraisal_cycle),
+      FOREIGN KEY (username) REFERENCES faculty(username) ON DELETE CASCADE
+    ) ENGINE=InnoDB;
+  `);
+
+  // Non-destructive, idempotent backfill of existing submitted records
+  await db.query(`
+    UPDATE submissions
+    SET submission_status = 'Submitted'
+    WHERE is_submitted = 1
+      AND (submission_status IS NULL OR submission_status = '' OR submission_status = 'Not Submitted')
+  `);
+  await db.query(`
+    INSERT IGNORE INTO appraisal_cycle_status
+      (username, appraisal_cycle, submission_id, status, submitted_at, reopened_at, reopened_by, reopen_reason, resubmitted_at, reopen_count, updated_at)
+    SELECT
+      s.username,
+      COALESCE(NULLIF(s.appraisal_cycle, ''), '2025-26'),
+      s.id,
+      CASE
+        WHEN s.submission_status IN ('Submitted', 'Reopened', 'Resubmitted', 'Not Submitted') THEN s.submission_status
+        WHEN s.is_submitted = 1 THEN 'Submitted'
+        ELSE 'Not Submitted'
+      END,
+      COALESCE(s.submitted_at, ''),
+      COALESCE(s.reopened_at, ''),
+      COALESCE(s.reopened_by, ''),
+      COALESCE(s.reopen_reason, ''),
+      COALESCE(s.resubmitted_at, ''),
+      COALESCE(s.reopen_count, 0),
+      COALESCE(NULLIF(s.submitted_at, ''), ?)
+    FROM submissions s
+    INNER JOIN (
+      SELECT username, MAX(id) AS latest_id
+      FROM submissions
+      GROUP BY username
+    ) latest ON latest.latest_id = s.id
+  `, [new Date().toISOString()]);
+
+  await db.query(`
+    UPDATE appraisal_cycle_status acs
+    LEFT JOIN submissions s ON acs.submission_id = s.id
+    SET acs.tutorship = COALESCE(NULLIF(acs.tutorship, ''), NULLIF(s.tutorship, ''), '')
+    WHERE acs.tutorship IS NULL OR acs.tutorship = ''
   `);
 
   // 13. Department Appraisal Table (HOD Department Appraisal)
@@ -418,6 +632,9 @@ export async function initDb() {
 
   const { migrateAllLevelQuestions } = await import("../scripts/migrateAllLevelQuestions.js");
   await migrateAllLevelQuestions(pool);
+
+  const { migrateHodTutorQuestions } = await import("../scripts/migrateHodTutorQuestions.js");
+  await migrateHodTutorQuestions(pool);
 }
 
 async function seedQuestions(db) {
