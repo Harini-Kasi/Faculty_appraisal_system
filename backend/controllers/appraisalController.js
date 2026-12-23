@@ -181,8 +181,8 @@ export async function getPrincipalFacultyList(req, res) {
 
 export async function savePrincipalEvaluation(req, res) {
   try {
-    const username = await SelfAppraisalModel.savePrincipalEvaluation(req.body || {}, req.session.username);
-    res.json({ ok: true, username });
+    const result = await SelfAppraisalModel.savePrincipalEvaluation(req.body || {}, req.session.username);
+    res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message || "Error saving Principal evaluation." });
   }

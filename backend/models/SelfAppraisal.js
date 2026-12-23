@@ -814,7 +814,7 @@ export async function getCombinedAppraisalDetails(staffId, appraisalCycle = DEFA
     academicDetails: academic[0] || null,
     selfAppraisal: submissions.length > 0 ? formatSubmission(submissions[0], appraisalCycle === DEFAULT_APPRAISAL_CYCLE ? (academic[0] || null) : null) : null,
     hodEvaluation: hodEval[0] ? { ...hodEval[0], responses: hodResponses } : null,
-    principalEvaluation: principalEval[0] || null,
+    principalEvaluation: normalizePrincipalEvalRow(principalEval[0] || null),
     reviewerEvaluation: reviewerEval[0] || null,
     deanVerification: deanVerify[0] || null,
   };
@@ -1082,6 +1082,58 @@ export async function getHodEvaluation(username, appraisalCycle = DEFAULT_APPRAI
   return rows.length > 0 ? rows[0] : null;
 }
 
+const PRINCIPAL_CRITERIA_KEYS = ["p1", "p2", "p3", "p4"];
+const PRINCIPAL_CRITERION_MIN = 1;
+const PRINCIPAL_CRITERION_MAX = 10;
+const PRINCIPAL_TOTAL_MAX = 100;
+
+function hasAllPrincipalCriteria(row) {
+  if (!row || typeof row !== "object") return false;
+  return PRINCIPAL_CRITERIA_KEYS.every((key) => {
+    const raw = row[key];
+    if (raw === "" || raw === null || raw === undefined) return false;
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= PRINCIPAL_CRITERION_MIN && num <= PRINCIPAL_CRITERION_MAX;
+  });
+}
+
+export function calculatePrincipalTotalScore(values = {}) {
+  const sum = PRINCIPAL_CRITERIA_KEYS.reduce((acc, key) => {
+    const raw = values[key];
+    if (raw === "" || raw === null || raw === undefined) return acc;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0) return acc;
+    return acc + Math.min(PRINCIPAL_CRITERION_MAX, num);
+  }, 0);
+  const rawMax = PRINCIPAL_CRITERIA_KEYS.length * PRINCIPAL_CRITERION_MAX; // 40
+  return Math.round(((sum / rawMax) * PRINCIPAL_TOTAL_MAX) * 100) / 100;
+}
+
+function normalizePrincipalEvalRow(row) {
+  if (!row) return null;
+  if (!hasAllPrincipalCriteria(row)) return row;
+  return {
+    ...row,
+    total_score: calculatePrincipalTotalScore(row),
+  };
+}
+
+function validateAndParsePrincipalCriteria(body = {}) {
+  const parsed = {};
+  for (const key of PRINCIPAL_CRITERIA_KEYS) {
+    const raw = body[key];
+    if (raw === "" || raw === null || raw === undefined) {
+      throw new Error(`All four Principal criteria (P1–P4) are required (${key.toUpperCase()} is missing).`);
+    }
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < PRINCIPAL_CRITERION_MIN || num > PRINCIPAL_CRITERION_MAX) {
+      throw new Error(`${key.toUpperCase()} must be a valid number between ${PRINCIPAL_CRITERION_MIN} and ${PRINCIPAL_CRITERION_MAX}.`);
+    }
+    parsed[key] = String(raw).trim();
+  }
+  return parsed;
+}
+
 export async function getPrincipalFacultyList(dept, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
   const [rows] = await db.query(
@@ -1089,6 +1141,7 @@ export async function getPrincipalFacultyList(dept, appraisalCycle = DEFAULT_APP
             COALESCE(s.is_submitted, 0) AS self_submitted, COALESCE(s.total_score, 0) AS self_score,
             COALESCE(acs.status, COALESCE(s.submission_status, IF(s.is_submitted = 1, 'Submitted', 'Not Submitted'))) AS submission_status,
             COALESCE(p.is_submitted, 0) AS principal_submitted, COALESCE(p.total_score, 0) AS principal_score,
+            p.p1 AS principal_p1, p.p2 AS principal_p2, p.p3 AS principal_p3, p.p4 AS principal_p4,
             COALESCE(p.needs_review, 0) AS principal_needs_review, p.review_flag_reason AS principal_review_reason
      FROM faculty f
      LEFT JOIN appraisal_cycle_status acs ON f.username = acs.username AND acs.appraisal_cycle = ?
@@ -1100,22 +1153,41 @@ export async function getPrincipalFacultyList(dept, appraisalCycle = DEFAULT_APP
      ORDER BY f.name ASC`,
     [appraisalCycle, dept]
   );
-  return rows;
+  return rows.map((row) => {
+    const criteria = {
+      p1: row.principal_p1,
+      p2: row.principal_p2,
+      p3: row.principal_p3,
+      p4: row.principal_p4,
+    };
+    const principalScore = hasAllPrincipalCriteria(criteria)
+      ? calculatePrincipalTotalScore(criteria)
+      : Number(row.principal_score || 0);
+    const { principal_p1, principal_p2, principal_p3, principal_p4, ...rest } = row;
+    return {
+      ...rest,
+      principal_score: principalScore,
+    };
+  });
 }
 
 export async function savePrincipalEvaluation(body, evaluatorUsername) {
   const db = await getDbPool();
-  const { username, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, totalScore, remarks, isSubmitted } = body || {};
+  const { username, remarks, isSubmitted } = body || {};
   if (!username) throw new Error("Faculty username is required.");
+
+  // Independently validate P1–P4 and calculate Total Principal Score on the backend
+  const criteria = validateAndParsePrincipalCriteria(body);
+  const calculatedTotalScore = calculatePrincipalTotalScore(criteria);
 
   const now = new Date().toISOString();
   const [existing] = await db.query("SELECT id FROM principal_evaluations WHERE username = ?", [username]);
 
   const payload = [
     evaluatorUsername,
-    p1 || "", p2 || "", p3 || "", p4 || "", p5 || "",
-    p6 || "", p7 || "", p8 || "", p9 || "", p10 || "",
-    Number(totalScore || 0), remarks || "", isSubmitted ? 1 : 0, now, now, username
+    criteria.p1, criteria.p2, criteria.p3, criteria.p4, "",
+    "", "", "", "", "",
+    calculatedTotalScore, remarks || "", isSubmitted ? 1 : 0, now, now, username
   ];
 
   if (existing.length > 0) {
@@ -1134,13 +1206,13 @@ export async function savePrincipalEvaluation(body, evaluatorUsername) {
       payload
     );
   }
-  return username;
+  return { username, totalScore: calculatedTotalScore };
 }
 
 export async function getPrincipalEvaluation(username) {
   const db = await getDbPool();
   const [rows] = await db.query("SELECT * FROM principal_evaluations WHERE username = ?", [username]);
-  return rows.length > 0 ? rows[0] : null;
+  return normalizePrincipalEvalRow(rows.length > 0 ? rows[0] : null);
 }
 
 export async function getReviewerFacultyList(dept, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {

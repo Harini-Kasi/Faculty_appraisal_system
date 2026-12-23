@@ -4,6 +4,45 @@ import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
 import { designationLabel } from "../../utils/storage";
 
+const PRINCIPAL_CRITERIA_KEYS = ["p1", "p2", "p3", "p4"];
+const PRINCIPAL_CRITERION_MIN = 1;
+const PRINCIPAL_CRITERION_MAX = 10;
+const PRINCIPAL_TOTAL_MAX = 100;
+
+const DEFAULT_PRINCIPAL_FORM = {
+  p1: "9",
+  p2: "9",
+  p3: "9",
+  p4: "9",
+  remarks: "",
+};
+
+function calculatePrincipalTotalScore(form) {
+  const sum = PRINCIPAL_CRITERIA_KEYS.reduce((acc, key) => {
+    const raw = form?.[key];
+    if (raw === "" || raw === null || raw === undefined) return acc;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0) return acc;
+    return acc + Math.min(PRINCIPAL_CRITERION_MAX, num);
+  }, 0);
+  const rawMax = PRINCIPAL_CRITERIA_KEYS.length * PRINCIPAL_CRITERION_MAX; // 40
+  return Math.round(((sum / rawMax) * PRINCIPAL_TOTAL_MAX) * 100) / 100;
+}
+
+function validatePrincipalMarks(form) {
+  for (const key of PRINCIPAL_CRITERIA_KEYS) {
+    const raw = form?.[key];
+    if (raw === "" || raw === null || raw === undefined) {
+      return `Please enter a score for ${key.toUpperCase()} (${PRINCIPAL_CRITERION_MIN}-${PRINCIPAL_CRITERION_MAX}).`;
+    }
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < PRINCIPAL_CRITERION_MIN || num > PRINCIPAL_CRITERION_MAX) {
+      return `${key.toUpperCase()} score must be between ${PRINCIPAL_CRITERION_MIN} and ${PRINCIPAL_CRITERION_MAX}.`;
+    }
+  }
+  return null;
+}
+
 export default function PrincipalEvaluationTab() {
   const { showNotification } = useNotification();
   const [selectedDept, setSelectedDept] = useState("CSE");
@@ -12,10 +51,8 @@ export default function PrincipalEvaluationTab() {
   const [combinedData, setCombinedData] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const [principalForm, setPrincipalForm] = useState({
-    p1: "9", p2: "9", p3: "9", p4: "9", p5: "9",
-    totalScore: 90, remarks: "",
-  });
+  const [principalForm, setPrincipalForm] = useState(DEFAULT_PRINCIPAL_FORM);
+  const calculatedTotalScore = calculatePrincipalTotalScore(principalForm);
 
   useEffect(() => {
     loadFacultyList(selectedDept);
@@ -42,26 +79,42 @@ export default function PrincipalEvaluationTab() {
       setCombinedData(data);
       if (data.principalEvaluation) {
         setPrincipalForm({
-          p1: data.principalEvaluation.p1 || "9",
-          p2: data.principalEvaluation.p2 || "9",
-          p3: data.principalEvaluation.p3 || "9",
-          p4: data.principalEvaluation.p4 || "9",
-          p5: data.principalEvaluation.p5 || "9",
-          totalScore: data.principalEvaluation.total_score || 90,
+          p1: String(data.principalEvaluation.p1 ?? "9"),
+          p2: String(data.principalEvaluation.p2 ?? "9"),
+          p3: String(data.principalEvaluation.p3 ?? "9"),
+          p4: String(data.principalEvaluation.p4 ?? "9"),
           remarks: data.principalEvaluation.remarks || "",
         });
+      } else {
+        setPrincipalForm({ ...DEFAULT_PRINCIPAL_FORM });
       }
     } catch (err) {
       showNotification(err.message || "Could not load faculty details.", "error");
     }
   }
 
+  function handleCriterionChange(field, value) {
+    setPrincipalForm((prev) => ({
+      ...prev,
+      [field]: value,
+    }));
+  }
+
   async function handleSavePrincipalEval(isSubmitted = false) {
     if (!selectedStaff) return;
+    const validationError = validatePrincipalMarks(principalForm);
+    if (validationError) {
+      showNotification(validationError, "error");
+      return;
+    }
     try {
       await api.savePrincipalEvaluation({
         username: selectedStaff,
-        ...principalForm,
+        p1: principalForm.p1,
+        p2: principalForm.p2,
+        p3: principalForm.p3,
+        p4: principalForm.p4,
+        remarks: principalForm.remarks,
         isSubmitted,
       });
       showNotification(isSubmitted ? "Principal Evaluation submitted!" : "Principal Evaluation saved as draft.", "success");
@@ -173,23 +226,31 @@ export default function PrincipalEvaluationTab() {
               <div className="faculty-details-grid" style={{ gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.5rem" }}>
                 <div className="field-group">
                   <label>P1: Strategic Leadership & Vision (1-10)</label>
-                  <input type="number" className="input-styled" min="1" max="10" value={principalForm.p1} onChange={(e) => setPrincipalForm({ ...principalForm, p1: e.target.value })} />
+                  <input type="number" className="input-styled" min="1" max="10" step="any" value={principalForm.p1} onChange={(e) => handleCriterionChange("p1", e.target.value)} />
                 </div>
                 <div className="field-group">
                   <label>P2: Research & Innovation Impact (1-10)</label>
-                  <input type="number" className="input-styled" min="1" max="10" value={principalForm.p2} onChange={(e) => setPrincipalForm({ ...principalForm, p2: e.target.value })} />
+                  <input type="number" className="input-styled" min="1" max="10" step="any" value={principalForm.p2} onChange={(e) => handleCriterionChange("p2", e.target.value)} />
                 </div>
                 <div className="field-group">
                   <label>P3: Academic Excellence & Quality (1-10)</label>
-                  <input type="number" className="input-styled" min="1" max="10" value={principalForm.p3} onChange={(e) => setPrincipalForm({ ...principalForm, p3: e.target.value })} />
+                  <input type="number" className="input-styled" min="1" max="10" step="any" value={principalForm.p3} onChange={(e) => handleCriterionChange("p3", e.target.value)} />
                 </div>
                 <div className="field-group">
                   <label>P4: Institutional Growth Contribution (1-10)</label>
-                  <input type="number" className="input-styled" min="1" max="10" value={principalForm.p4} onChange={(e) => setPrincipalForm({ ...principalForm, p4: e.target.value })} />
+                  <input type="number" className="input-styled" min="1" max="10" step="any" value={principalForm.p4} onChange={(e) => handleCriterionChange("p4", e.target.value)} />
                 </div>
                 <div className="field-group">
-                  <label>Total Principal Score</label>
-                  <input type="number" className="input-styled" value={principalForm.totalScore} onChange={(e) => setPrincipalForm({ ...principalForm, totalScore: Number(e.target.value) })} />
+                  <label>Total Principal Score (out of 100)</label>
+                  <input
+                    type="number"
+                    className="input-styled"
+                    value={calculatedTotalScore}
+                    readOnly
+                    aria-readonly="true"
+                    style={{ background: "var(--bg-secondary)", cursor: "not-allowed", fontWeight: "700" }}
+                    title="Automatically calculated from P1–P4: ((P1 + P2 + P3 + P4) / 40) × 100"
+                  />
                 </div>
                 <div className="field-group" style={{ gridColumn: "span 2" }}>
                   <label>Principal Remarks / Recommendations</label>
