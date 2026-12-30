@@ -785,7 +785,7 @@ export async function getCombinedAppraisalDetails(staffId, appraisalCycle = DEFA
 
   const [academic] = await db.query("SELECT * FROM faculty_academic_details WHERE username = ?", [staffId]);
   const [submissions] = await db.query(
-    "SELECT * FROM submissions WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? ORDER BY id DESC LIMIT 1",
+    "SELECT * FROM submissions WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? ORDER BY is_submitted DESC, id DESC LIMIT 1",
     [staffId, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
   );
   const [hodEval] = await db.query(
@@ -793,7 +793,7 @@ export async function getCombinedAppraisalDetails(staffId, appraisalCycle = DEFA
      WHERE username = ?
        AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
        AND (? = 'LEGACY' OR COALESCE(is_legacy_snapshot, 0) = 0)
-     ORDER BY id DESC LIMIT 1`,
+     ORDER BY is_submitted DESC, id DESC LIMIT 1`,
     [staffId, DEFAULT_APPRAISAL_CYCLE, appraisalCycle, appraisalCycle]
   );
   let hodResponses = [];
@@ -1083,27 +1083,32 @@ export async function getHodEvaluation(username, appraisalCycle = DEFAULT_APPRAI
 }
 
 const PRINCIPAL_CRITERIA_KEYS = ["p1", "p2", "p3", "p4"];
-const PRINCIPAL_CRITERION_MIN = 1;
+const PRINCIPAL_ALL_CRITERIA_KEYS = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10"];
+const PRINCIPAL_ELIGIBLE_DESIGNATIONS = new Set(["professor", "associate professor"]);
+const PRINCIPAL_CRITERION_MIN = 0;
 const PRINCIPAL_CRITERION_MAX = 10;
 const PRINCIPAL_TOTAL_MAX = 100;
 
+function isStrictPrincipalInt(raw) {
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= PRINCIPAL_CRITERION_MIN && raw <= PRINCIPAL_CRITERION_MAX;
+  }
+  if (typeof raw === "string") {
+    return /^(10|[0-9])$/.test(raw.trim());
+  }
+  return false;
+}
+
 function hasAllPrincipalCriteria(row) {
   if (!row || typeof row !== "object") return false;
-  return PRINCIPAL_CRITERIA_KEYS.every((key) => {
-    const raw = row[key];
-    if (raw === "" || raw === null || raw === undefined) return false;
-    const num = Number(raw);
-    return Number.isFinite(num) && num >= PRINCIPAL_CRITERION_MIN && num <= PRINCIPAL_CRITERION_MAX;
-  });
+  return PRINCIPAL_CRITERIA_KEYS.every((key) => isStrictPrincipalInt(row[key]));
 }
 
 export function calculatePrincipalTotalScore(values = {}) {
   const sum = PRINCIPAL_CRITERIA_KEYS.reduce((acc, key) => {
     const raw = values[key];
-    if (raw === "" || raw === null || raw === undefined) return acc;
-    const num = Number(raw);
-    if (!Number.isFinite(num) || num < 0) return acc;
-    return acc + Math.min(PRINCIPAL_CRITERION_MAX, num);
+    if (!isStrictPrincipalInt(raw)) return acc;
+    return acc + Number(raw);
   }, 0);
   const rawMax = PRINCIPAL_CRITERIA_KEYS.length * PRINCIPAL_CRITERION_MAX; // 40
   return Math.round(((sum / rawMax) * PRINCIPAL_TOTAL_MAX) * 100) / 100;
@@ -1125,11 +1130,21 @@ function validateAndParsePrincipalCriteria(body = {}) {
     if (raw === "" || raw === null || raw === undefined) {
       throw new Error(`All four Principal criteria (P1–P4) are required (${key.toUpperCase()} is missing).`);
     }
-    const num = Number(raw);
-    if (!Number.isFinite(num) || num < PRINCIPAL_CRITERION_MIN || num > PRINCIPAL_CRITERION_MAX) {
-      throw new Error(`${key.toUpperCase()} must be a valid number between ${PRINCIPAL_CRITERION_MIN} and ${PRINCIPAL_CRITERION_MAX}.`);
+    if (!isStrictPrincipalInt(raw)) {
+      throw new Error(`${key.toUpperCase()} must be an integer between ${PRINCIPAL_CRITERION_MIN} and ${PRINCIPAL_CRITERION_MAX}.`);
     }
-    parsed[key] = String(raw).trim();
+    parsed[key] = String(Number(raw));
+  }
+  for (const key of PRINCIPAL_ALL_CRITERIA_KEYS.slice(PRINCIPAL_CRITERIA_KEYS.length)) {
+    const raw = body[key];
+    if (raw !== undefined && raw !== null && raw !== "") {
+      if (!isStrictPrincipalInt(raw)) {
+        throw new Error(`${key.toUpperCase()} must be an integer between ${PRINCIPAL_CRITERION_MIN} and ${PRINCIPAL_CRITERION_MAX}.`);
+      }
+      parsed[key] = String(Number(raw));
+    } else {
+      parsed[key] = "";
+    }
   }
   return parsed;
 }
@@ -1149,7 +1164,9 @@ export async function getPrincipalFacultyList(dept, appraisalCycle = DEFAULT_APP
        SELECT s2.id FROM submissions s2 WHERE s2.username = f.username ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
      )
      LEFT JOIN principal_evaluations p ON f.username = p.username
-     WHERE f.department = ? AND f.role = 'faculty'
+     WHERE f.department = ?
+       AND f.role = 'faculty'
+       AND LOWER(TRIM(f.designation)) IN ('professor', 'associate professor')
      ORDER BY f.name ASC`,
     [appraisalCycle, dept]
   );
@@ -1176,37 +1193,74 @@ export async function savePrincipalEvaluation(body, evaluatorUsername) {
   const { username, remarks, isSubmitted } = body || {};
   if (!username) throw new Error("Faculty username is required.");
 
-  // Independently validate P1–P4 and calculate Total Principal Score on the backend
+  const [faculties] = await db.query(
+    "SELECT username, designation, role FROM faculty WHERE username = ?",
+    [username]
+  );
+  if (faculties.length === 0) {
+    const err = new Error("Faculty record not found.");
+    err.status = 404;
+    throw err;
+  }
+  const facDesig = String(faculties[0].designation || "").trim().toLowerCase();
+  if (faculties[0].role !== "faculty" || !PRINCIPAL_ELIGIBLE_DESIGNATIONS.has(facDesig)) {
+    const err = new Error("Principal evaluation is restricted to Professor and Associate Professor faculty.");
+    err.status = 400;
+    throw err;
+  }
+
+  // Independently validate P1–P4 (and optional P5–P10) and calculate Total Principal Score on the backend
   const criteria = validateAndParsePrincipalCriteria(body);
   const calculatedTotalScore = calculatePrincipalTotalScore(criteria);
-
   const now = new Date().toISOString();
-  const [existing] = await db.query("SELECT id FROM principal_evaluations WHERE username = ?", [username]);
 
-  const payload = [
-    evaluatorUsername,
-    criteria.p1, criteria.p2, criteria.p3, criteria.p4, "",
-    "", "", "", "", "",
-    calculatedTotalScore, remarks || "", isSubmitted ? 1 : 0, now, now, username
-  ];
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
 
-  if (existing.length > 0) {
-    await db.query(
-      `UPDATE principal_evaluations SET
-         evaluator_username=?, p1=?, p2=?, p3=?, p4=?, p5=?, p6=?, p7=?, p8=?, p9=?, p10=?,
-         total_score=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?, needs_review=0, review_flag_reason=''
-       WHERE username=?`,
-      payload
+    const [existing] = await conn.query(
+      "SELECT id, is_submitted FROM principal_evaluations WHERE username = ? FOR UPDATE",
+      [username]
     );
-  } else {
-    await db.query(
-      `INSERT INTO principal_evaluations
-         (evaluator_username, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, total_score, remarks, is_submitted, submitted_at, updated_at, username)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      payload
-    );
+
+    if (existing.length > 0 && Number(existing[0].is_submitted) === 1) {
+      const err = new Error("Principal evaluation has already been submitted and is locked.");
+      err.status = 403;
+      throw err;
+    }
+
+    const payload = [
+      evaluatorUsername,
+      criteria.p1, criteria.p2, criteria.p3, criteria.p4, criteria.p5,
+      criteria.p6, criteria.p7, criteria.p8, criteria.p9, criteria.p10,
+      calculatedTotalScore, remarks || "", isSubmitted ? 1 : 0, now, now, username
+    ];
+
+    if (existing.length > 0) {
+      await conn.query(
+        `UPDATE principal_evaluations SET
+           evaluator_username=?, p1=?, p2=?, p3=?, p4=?, p5=?, p6=?, p7=?, p8=?, p9=?, p10=?,
+           total_score=?, remarks=?, is_submitted=?, submitted_at=?, updated_at=?, needs_review=0, review_flag_reason=''
+         WHERE username=?`,
+        payload
+      );
+    } else {
+      await conn.query(
+        `INSERT INTO principal_evaluations
+           (evaluator_username, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, total_score, remarks, is_submitted, submitted_at, updated_at, username)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        payload
+      );
+    }
+
+    await conn.commit();
+    return { username, totalScore: calculatedTotalScore, isSubmitted: Boolean(isSubmitted) };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
   }
-  return { username, totalScore: calculatedTotalScore };
 }
 
 export async function getPrincipalEvaluation(username) {
