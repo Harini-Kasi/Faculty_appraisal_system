@@ -17,6 +17,7 @@ const DEFAULT_PRINCIPAL_FORM = {
   p4: "9",
   remarks: "",
 };
+const ALL_DEPARTMENTS_FALLBACK = ["CSE", "ECE", "EEE", "Mechanical", "Civil", "S&H", "IT", "AIDS", "MECH", "SH"];
 
 function isEligiblePrincipalDesignation(designation) {
   return PRINCIPAL_ELIGIBLE_DESIGNATIONS.has(String(designation || "").trim().toLowerCase());
@@ -86,7 +87,26 @@ export default function PrincipalEvaluationTab() {
   async function loadFacultyList(dept, preserveSelection = false) {
     setLoading(true);
     try {
-      const data = await api.getPrincipalFacultyList(dept);
+      let data = await api.getPrincipalFacultyList(dept);
+      if (dept === "ALL" && (!Array.isArray(data) || data.length === 0)) {
+        const deptResponses = await Promise.all(
+          ALL_DEPARTMENTS_FALLBACK.map((d) => api.getPrincipalFacultyList(d).catch(() => []))
+        );
+        const byUsername = new Map();
+        for (const rows of deptResponses) {
+          if (!Array.isArray(rows)) continue;
+          for (const row of rows) {
+            if (row?.username && !byUsername.has(row.username)) {
+              byUsername.set(row.username, row);
+            }
+          }
+        }
+        data = Array.from(byUsername.values()).sort(
+          (a, b) =>
+            String(a.department || "").localeCompare(String(b.department || "")) ||
+            String(a.name || "").localeCompare(String(b.name || ""))
+        );
+      }
       const eligible = (Array.isArray(data) ? data : []).filter((f) => isEligiblePrincipalDesignation(f.designation));
       setFacultyList(eligible);
       if (!preserveSelection) {
@@ -190,6 +210,7 @@ export default function PrincipalEvaluationTab() {
         <div style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
           <label style={{ fontWeight: "600" }}>Select Department:</label>
           <select className="input-styled" value={selectedDept} onChange={(e) => setSelectedDept(e.target.value)} style={{ width: "200px" }}>
+            <option value="ALL">All Departments</option>
             <option value="CSE">CSE</option>
             <option value="ECE">ECE</option>
             <option value="EEE">EEE</option>
@@ -203,7 +224,7 @@ export default function PrincipalEvaluationTab() {
       <div style={{ display: "grid", gridTemplateColumns: "300px 1fr", gap: "1.5rem" }}>
         {/* Faculty List */}
         <div className="card details-card" style={{ padding: "1.25rem" }}>
-          <h4 style={{ marginBottom: "1rem" }}>Faculty List ({selectedDept})</h4>
+          <h4 style={{ marginBottom: "1rem" }}>Faculty List ({selectedDept === "ALL" ? "All Departments" : selectedDept})</h4>
           {loading && <p>Loading faculty…</p>}
           {!loading && facultyList.length === 0 && <p>No Professor or Associate Professor found in department.</p>}
           {!loading && (
@@ -226,7 +247,7 @@ export default function PrincipalEvaluationTab() {
                 >
                   <div style={{ fontWeight: "600" }}>{f.name}</div>
                   <div style={{ fontSize: "0.75rem", opacity: 0.85 }}>
-                    {designationLabel(f.designation)} • {f.principal_submitted ? "Evaluated" : "Pending"}
+                    {selectedDept === "ALL" ? `${f.department} • ` : ""}{designationLabel(f.designation)} • {f.principal_submitted ? "Evaluated" : "Pending"}
                     {f.principal_needs_review ? " • Needs Review" : ""}
                   </div>
                 </button>

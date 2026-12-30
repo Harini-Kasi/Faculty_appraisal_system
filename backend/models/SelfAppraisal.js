@@ -1151,6 +1151,12 @@ function validateAndParsePrincipalCriteria(body = {}) {
 
 export async function getPrincipalFacultyList(dept, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
   const db = await getDbPool();
+  const normalizedDept = String(dept || "").trim();
+  const isAllDepts = !normalizedDept || normalizedDept.toUpperCase() === "ALL" || normalizedDept.toUpperCase() === "ALL DEPARTMENTS";
+  const deptClause = isAllDepts ? "" : "AND f.department = ?";
+  const orderClause = isAllDepts ? "ORDER BY f.department ASC, f.name ASC" : "ORDER BY f.name ASC";
+  const params = isAllDepts ? [appraisalCycle] : [appraisalCycle, normalizedDept];
+
   const [rows] = await db.query(
     `SELECT f.username, f.name, f.department, f.designation,
             COALESCE(s.is_submitted, 0) AS self_submitted, COALESCE(s.total_score, 0) AS self_score,
@@ -1164,11 +1170,11 @@ export async function getPrincipalFacultyList(dept, appraisalCycle = DEFAULT_APP
        SELECT s2.id FROM submissions s2 WHERE s2.username = f.username ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
      )
      LEFT JOIN principal_evaluations p ON f.username = p.username
-     WHERE f.department = ?
-       AND f.role = 'faculty'
+     WHERE f.role = 'faculty'
+       ${deptClause}
        AND LOWER(TRIM(f.designation)) IN ('professor', 'associate professor')
-     ORDER BY f.name ASC`,
-    [appraisalCycle, dept]
+     ${orderClause}`,
+    params
   );
   return rows.map((row) => {
     const criteria = {
