@@ -1,10 +1,51 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { X, FileDown, User, Building2, GraduationCap, Calendar, Award, CheckCircle2 } from "lucide-react";
 import { designationLabel } from "../../utils/storage";
 import { generateSubmissionReport } from "../../utils/pdfReport";
+import { api } from "../../utils/api";
 
-export default function ViewResponseModal({ submission, onClose }) {
+const PRINCIPAL_ELIGIBLE_DESIGNATIONS = new Set(["professor", "associate professor"]);
+
+function isPrincipalEligibleDesignation(designation) {
+  return PRINCIPAL_ELIGIBLE_DESIGNATIONS.has(String(designation || "").trim().toLowerCase());
+}
+
+export default function ViewResponseModal({ submission, isPrincipalLedger = false, onClose }) {
+  const [ledgerDetails, setLedgerDetails] = useState(null);
+  const [loadingLedger, setLoadingLedger] = useState(false);
+  const [ledgerError, setLedgerError] = useState("");
+
+  useEffect(() => {
+    if (!isPrincipalLedger || !submission?.username) {
+      setLedgerDetails(null);
+      setLedgerError("");
+      setLoadingLedger(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingLedger(true);
+    setLedgerError("");
+    api
+      .getPrincipalLedgerResponse(submission.username, submission.appraisalCycle)
+      .then((res) => {
+        if (!cancelled) setLedgerDetails(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setLedgerError(err.message || "Could not load evaluation details.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingLedger(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPrincipalLedger, submission?.username, submission?.appraisalCycle]);
+
   if (!submission) return null;
+
+  const isPrincipalEligible = isPrincipalEligibleDesignation(submission.designation);
+  const hodSection = ledgerDetails?.hodSection || null;
+  const principalSection = ledgerDetails?.principalSection || null;
 
   const dateStr = submission.submittedAt
     ? new Date(submission.submittedAt).toLocaleString()
@@ -148,6 +189,157 @@ export default function ViewResponseModal({ submission, onClose }) {
                 {submission.additionalAchievements || submission.details?.additionalAchievements}
               </div>
             </div>
+          )}
+
+          {isPrincipalLedger && (
+            <>
+              {/* Section 2 – HOD Evaluation Response */}
+              <div className="modal-section card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
+                  <h3 className="modal-section-title" style={{ margin: 0 }}>
+                    Section 2 – HOD Evaluation Response
+                  </h3>
+                  <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                    {hodSection?.tutorshipLabel && (
+                      <span className="sub-dept-badge">{hodSection.tutorshipLabel}</span>
+                    )}
+                    {!loadingLedger && (
+                      hodSection?.isSubmitted ? (
+                        <span className="sub-score-badge" style={{ fontSize: "0.84rem" }}>
+                          Total HOD Score: {Number(hodSection.totalScore ?? 0).toFixed(2)}
+                          {hodSection.maxScore !== null && hodSection.maxScore !== undefined
+                            ? ` / ${Number(hodSection.maxScore).toFixed(2)}`
+                            : ""}
+                        </span>
+                      ) : (
+                        <span style={{ background: "#FFF0E5", color: "#B45309", padding: "0.25rem 0.65rem", borderRadius: "9999px", fontSize: "0.78rem", fontWeight: "600" }}>
+                          HOD Evaluation Pending
+                        </span>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                {loadingLedger && <p className="no-data-msg">Loading HOD evaluation details…</p>}
+                {!loadingLedger && ledgerError && <p className="no-data-msg">{ledgerError}</p>}
+                {!loadingLedger && !ledgerError && !hodSection?.isSubmitted && (
+                  <p className="no-data-msg" style={{ color: "#B45309", background: "#FFF0E5", borderRadius: "8px", padding: "0.85rem 1rem", fontWeight: "600" }}>
+                    HOD Evaluation Pending
+                  </p>
+                )}
+                {!loadingLedger && !ledgerError && hodSection?.isSubmitted && (
+                  <>
+                    <div className="modal-questions-list">
+                      {Array.isArray(hodSection.questions) && hodSection.questions.length > 0 ? (
+                        hodSection.questions.map((q, idx) => (
+                          <div key={q.questionId || idx} className="response-question-card">
+                            <div className="rq-header">
+                              <span className="rq-index">{q.questionCode || `Q${String(idx + 1).padStart(2, "0")}`}</span>
+                              <p className="rq-text">{q.questionText}</p>
+                            </div>
+                            <div className="rq-body-grid" style={{ flexWrap: "wrap", rowGap: "0.65rem" }}>
+                              <div className="rq-field">
+                                <span className="rq-field-label">Selected Rating:</span>
+                                <span className="rq-rating-badge">{q.selectedRating || "—"}</span>
+                              </div>
+                              <div className="rq-field">
+                                <span className="rq-field-label">Weightage:</span>
+                                <span className="rq-rating-badge">{q.weightage ?? "—"}</span>
+                              </div>
+                              <div className="rq-field">
+                                <span className="rq-field-label">Awarded Marks:</span>
+                                <span className="rq-score-badge">
+                                  {q.awardedMarks !== null && q.awardedMarks !== undefined ? q.awardedMarks : 0}
+                                  {q.maxWeightedMarks !== null && q.maxWeightedMarks !== undefined ? ` / ${q.maxWeightedMarks}` : ""}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="no-data-msg">
+                          Submitted HOD Score: {Number(hodSection.totalScore ?? 0).toFixed(2)}
+                          {hodSection.maxScore !== null && hodSection.maxScore !== undefined ? ` / ${Number(hodSection.maxScore).toFixed(2)}` : ""}
+                        </p>
+                      )}
+                    </div>
+                    {hodSection.remarks && (
+                      <div className="rq-evidence-box" style={{ marginTop: "0.75rem" }}>
+                        <span className="rq-evidence-label">HOD Comments / Remarks:</span>
+                        <p className="rq-evidence-text">{hodSection.remarks}</p>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Section 3 – Principal Evaluation Response (Professors & Associate Professors only) */}
+              {isPrincipalEligible && (
+                <div className="modal-section card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
+                    <h3 className="modal-section-title" style={{ margin: 0 }}>
+                      Section 3 – Principal Evaluation Response
+                    </h3>
+                    {!loadingLedger && (
+                      principalSection?.isSubmitted ? (
+                        <span className="sub-score-badge" style={{ fontSize: "0.84rem" }}>
+                          Total Principal Score: {Number(principalSection.totalScore ?? 0)} / {principalSection.maxScore}
+                        </span>
+                      ) : (
+                        <span style={{ background: "#FFF0E5", color: "#B45309", padding: "0.25rem 0.65rem", borderRadius: "9999px", fontSize: "0.78rem", fontWeight: "600" }}>
+                          Principal Evaluation Pending
+                        </span>
+                      )
+                    )}
+                  </div>
+
+                  {loadingLedger && <p className="no-data-msg">Loading Principal evaluation details…</p>}
+                  {!loadingLedger && !ledgerError && !principalSection?.isSubmitted && (
+                    <p className="no-data-msg" style={{ color: "#B45309", background: "#FFF0E5", borderRadius: "8px", padding: "0.85rem 1rem", fontWeight: "600" }}>
+                      Principal Evaluation Pending
+                    </p>
+                  )}
+                  {!loadingLedger && !ledgerError && principalSection?.isSubmitted && (
+                    <>
+                      <div className="modal-questions-list">
+                        {(principalSection.questions || []).map((q, idx) => (
+                          <div key={q.code || idx} className="response-question-card">
+                            <div className="rq-header">
+                              <span className="rq-index">{q.code}</span>
+                              <p className="rq-text">{q.questionText} ({q.minMark}–{q.maxMark})</p>
+                            </div>
+                            <div className="rq-body-grid" style={{ flexWrap: "wrap", rowGap: "0.65rem" }}>
+                              <div className="rq-field">
+                                <span className="rq-field-label">Selected Rating:</span>
+                                <span className="rq-rating-badge">
+                                  {q.selectedRating !== null && q.selectedRating !== undefined ? `${q.selectedRating} / ${q.maxMark}` : "—"}
+                                </span>
+                              </div>
+                              <div className="rq-field">
+                                <span className="rq-field-label">Weightage:</span>
+                                <span className="rq-rating-badge">{q.weightage}</span>
+                              </div>
+                              <div className="rq-field">
+                                <span className="rq-field-label">Awarded Marks:</span>
+                                <span className="rq-score-badge">
+                                  {q.awardedMarks !== null && q.awardedMarks !== undefined ? q.awardedMarks : 0} / {q.maxWeightedMarks}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {principalSection.remarks && (
+                        <div className="rq-evidence-box" style={{ marginTop: "0.75rem" }}>
+                          <span className="rq-evidence-label">Principal Comments / Remarks:</span>
+                          <p className="rq-evidence-text">{principalSection.remarks}</p>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
 

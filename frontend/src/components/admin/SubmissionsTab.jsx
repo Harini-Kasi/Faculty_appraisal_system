@@ -5,7 +5,7 @@ import { ANALYTICS_DEPARTMENTS, DESIGNATIONS } from "../../utils/constants";
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
 
-export default function SubmissionsTab({ refreshKey, canReopen = false }) {
+export default function SubmissionsTab({ refreshKey, canReopen = false, isPrincipalLedger = false }) {
   const { showNotification } = useNotification();
   const [deptFilter, setDeptFilter] = useState("");
   const [desigFilter, setDesigFilter] = useState("");
@@ -342,6 +342,7 @@ export default function SubmissionsTab({ refreshKey, canReopen = false }) {
               submission={sub}
               showReportButton
               canReopen={canReopen}
+              isPrincipalLedger={isPrincipalLedger}
               onReopen={(s) => { setReopenTarget(s); setReopenReason(""); }}
             />
           ))}

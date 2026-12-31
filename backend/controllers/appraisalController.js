@@ -198,6 +198,18 @@ export async function getPrincipalEvaluation(req, res) {
   }
 }
 
+export async function getPrincipalLedgerResponse(req, res) {
+  const { username } = req.params;
+  const cycle = req.query.cycle || req.query.appraisalCycle;
+  try {
+    const result = await SelfAppraisalModel.getPrincipalLedgerDetails(username, cycle);
+    if (!result) return res.status(404).json({ error: "Faculty member not found." });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: "Error fetching Principal ledger response details." });
+  }
+}
+
 export async function getReviewerFacultyList(req, res) {
   const { dept } = req.params;
   try {

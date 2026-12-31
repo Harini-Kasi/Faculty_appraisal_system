@@ -22,6 +22,7 @@ router.get("/faculty/combined-appraisal/:staffId", appraisalController.getCombin
 router.get("/principal/faculty-list/:dept", requireAuth("principal", "admin"), appraisalController.getPrincipalFacultyList);
 router.post("/principal/evaluation", requireAuth("principal", "admin"), appraisalController.savePrincipalEvaluation);
 router.get("/principal/evaluation/:username", requireAuth(), appraisalController.getPrincipalEvaluation);
+router.get("/principal/ledger-response/:username", requireAuth("principal", "admin"), appraisalController.getPrincipalLedgerResponse);
 
 // Reviewer Evaluation
 router.get("/reviewer/faculty-list/:dept", requireAuth("radmin", "admin"), appraisalController.getReviewerFacultyList);

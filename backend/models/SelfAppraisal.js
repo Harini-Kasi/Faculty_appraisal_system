@@ -2,6 +2,10 @@ import { getDbPool } from "../config/db.js";
 import { loadQuestionsFor } from "./Question.js";
 import {
   normalizeTutorshipCategory,
+  resolveFacultyTutorshipForCycle,
+  getHodQuestionsByCategory,
+  getStoredEvaluationSnapshot,
+  TUTORSHIP_LABELS,
   DEFAULT_APPRAISAL_CYCLE as SERVICE_DEFAULT_CYCLE,
 } from "../services/hodTemplateService.js";
 
@@ -1088,6 +1092,19 @@ const PRINCIPAL_ELIGIBLE_DESIGNATIONS = new Set(["professor", "associate profess
 const PRINCIPAL_CRITERION_MIN = 0;
 const PRINCIPAL_CRITERION_MAX = 10;
 const PRINCIPAL_TOTAL_MAX = 100;
+const PRINCIPAL_CRITERION_WEIGHTAGE =
+  Math.round((PRINCIPAL_TOTAL_MAX / (PRINCIPAL_CRITERIA_KEYS.length * PRINCIPAL_CRITERION_MAX)) * 100) / 100; // 2.5
+
+const PRINCIPAL_CRITERIA_META = [
+  { key: "p1", code: "P1", label: "Strategic Leadership & Vision" },
+  { key: "p2", code: "P2", label: "Research & Innovation Impact" },
+  { key: "p3", code: "P3", label: "Academic Excellence & Quality" },
+  { key: "p4", code: "P4", label: "Institutional Growth Contribution" },
+];
+
+export function isPrincipalEligibleDesignation(designation) {
+  return PRINCIPAL_ELIGIBLE_DESIGNATIONS.has(String(designation || "").trim().toLowerCase());
+}
 
 function isStrictPrincipalInt(raw) {
   if (typeof raw === "number") {
@@ -1273,6 +1290,159 @@ export async function getPrincipalEvaluation(username) {
   const db = await getDbPool();
   const [rows] = await db.query("SELECT * FROM principal_evaluations WHERE username = ?", [username]);
   return normalizePrincipalEvalRow(rows.length > 0 ? rows[0] : null);
+}
+
+function isHodRowSubmitted(row) {
+  if (!row) return false;
+  return Number(row.is_submitted) === 1 || Boolean(String(row.submitted_at || "").trim());
+}
+
+function isPrincipalRowSubmitted(row) {
+  if (!row) return false;
+  return Number(row.is_submitted) === 1 || Boolean(String(row.submitted_at || "").trim());
+}
+
+function buildPrincipalSectionPayload(designation, priEval) {
+  if (!isPrincipalEligibleDesignation(designation)) {
+    return { eligible: false };
+  }
+  const submitted = isPrincipalRowSubmitted(priEval);
+  const questions = PRINCIPAL_CRITERIA_META.map((meta) => {
+    const rawMark = submitted && isStrictPrincipalInt(priEval[meta.key]) ? Number(priEval[meta.key]) : null;
+    const awardedMarks = rawMark !== null ? Math.round(rawMark * PRINCIPAL_CRITERION_WEIGHTAGE * 100) / 100 : null;
+    const maxWeightedMarks = Math.round(PRINCIPAL_CRITERION_MAX * PRINCIPAL_CRITERION_WEIGHTAGE * 100) / 100;
+    return {
+      code: meta.code,
+      questionText: meta.label,
+      minMark: PRINCIPAL_CRITERION_MIN,
+      maxMark: PRINCIPAL_CRITERION_MAX,
+      selectedRating: rawMark,
+      weightage: PRINCIPAL_CRITERION_WEIGHTAGE,
+      awardedMarks,
+      maxWeightedMarks,
+    };
+  });
+  return {
+    eligible: true,
+    isSubmitted: submitted,
+    totalScore: submitted ? calculatePrincipalTotalScore(priEval) : null,
+    maxScore: PRINCIPAL_TOTAL_MAX,
+    remarks: priEval?.remarks || "",
+    submittedAt: priEval?.submitted_at || "",
+    questions,
+  };
+}
+
+export async function getPrincipalLedgerDetails(username, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
+  const db = await getDbPool();
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+
+  const [faculties] = await db.query(
+    "SELECT username, name, department, designation, role FROM faculty WHERE username = ?",
+    [username]
+  );
+  if (faculties.length === 0) return null;
+  const faculty = faculties[0];
+
+  const hodEval = await getHodEvaluation(username, cycle);
+  const hodSubmitted = isHodRowSubmitted(hodEval);
+
+  let hodQuestions = [];
+  let hodMaxScore = hodEval?.max_score !== null && hodEval?.max_score !== undefined ? Number(hodEval.max_score) : null;
+  let tutorshipLabel = hodEval?.tutorship_category
+    ? (TUTORSHIP_LABELS[hodEval.tutorship_category] || hodEval.tutorship_category)
+    : "";
+  let hodSectionTitle = hodEval?.tutorship_category === "NON_TUTOR" ? "HOD Evaluation" : "HOD Evaluation";
+
+  if (hodSubmitted) {
+    const snapshot = await getStoredEvaluationSnapshot(hodEval);
+    if (snapshot && snapshot.questions.length > 0) {
+      const answerByQid = new Map(snapshot.savedAnswers.map((a) => [Number(a.questionId), a]));
+      if (!hodMaxScore || hodMaxScore <= 0) hodMaxScore = snapshot.maxPossibleScore;
+      tutorshipLabel = snapshot.tutorshipLabel || tutorshipLabel;
+      hodSectionTitle = snapshot.questions[0]?.sectionTitle || hodSectionTitle;
+      hodQuestions = snapshot.questions.map((q) => {
+        const ans = answerByQid.get(Number(q.id));
+        return {
+          questionId: q.id,
+          questionCode: q.questionCode,
+          questionText: q.questionText || q.text,
+          selectedRating: ans?.selectedOptionText || "—",
+          rawScore: ans ? Number(ans.rawScore) : null,
+          weightage: Number(ans?.appliedWeightage ?? q.weightage ?? 0),
+          awardedMarks: ans ? Number(ans.weightedScore) : 0,
+          maxWeightedMarks: Number(ans?.maxWeightedScore ?? q.maxWeightedScore ?? 0),
+        };
+      });
+    } else {
+      let category = hodEval.tutorship_category;
+      if (!category) {
+        const tutInfo = await resolveFacultyTutorshipForCycle(username, cycle);
+        category = tutInfo.category;
+        tutorshipLabel = tutInfo.label;
+      }
+      if (category && ["NON_TUTOR", "YEAR_2", "YEAR_3", "YEAR_4"].includes(category)) {
+        const qSet = await getHodQuestionsByCategory(category, cycle);
+        let parsedAnswers = [];
+        try {
+          parsedAnswers = JSON.parse(hodEval.answers_json || "[]");
+        } catch {}
+        const byQid = new Map(parsedAnswers.map((a) => [Number(a.questionId), a]));
+        const byCode = new Map(parsedAnswers.map((a) => [String(a.questionCode || "").toUpperCase(), a]));
+        if (!hodMaxScore || hodMaxScore <= 0) hodMaxScore = qSet.maxPossibleScore;
+        tutorshipLabel = qSet.tutorshipLabel || tutorshipLabel;
+        hodSectionTitle = qSet.sectionTitle || hodSectionTitle;
+        hodQuestions = qSet.questions.map((q) => {
+          const ans = byQid.get(Number(q.id)) || byCode.get(String(q.questionCode || "").toUpperCase());
+          const opt = ans?.selectedOptionId ? q.options.find((o) => Number(o.id) === Number(ans.selectedOptionId)) : null;
+          const rawScore = ans?.rawScore !== undefined ? Number(ans.rawScore) : (opt ? Number(opt.rawScore) : null);
+          const weightage = Number(ans?.appliedWeightage ?? q.weightage ?? 0);
+          const awarded = ans?.weightedScore !== undefined
+            ? Number(ans.weightedScore)
+            : (rawScore !== null ? Math.round(rawScore * weightage * 100) / 100 : null);
+          return {
+            questionId: q.id,
+            questionCode: q.questionCode,
+            questionText: q.questionText || q.text,
+            selectedRating: ans?.selectedOptionText || opt?.text || "—",
+            rawScore,
+            weightage,
+            awardedMarks: awarded,
+            maxWeightedMarks: Number(q.maxWeightedScore ?? 0),
+          };
+        });
+      }
+    }
+  }
+
+  const hodSection = {
+    isSubmitted: hodSubmitted,
+    sectionTitle: hodSectionTitle,
+    tutorshipLabel,
+    totalScore: hodSubmitted ? Number(hodEval.hpe ?? 0) : null,
+    maxScore: hodSubmitted ? Number(hodMaxScore || 0) : null,
+    remarks: hodSubmitted ? (hodEval.remarks || "") : "",
+    submittedAt: hodSubmitted ? (hodEval.submitted_at || "") : "",
+    isLegacySnapshot: Boolean(hodEval && Number(hodEval.is_legacy_snapshot) === 1),
+    questions: hodQuestions,
+  };
+
+  const priEval = isPrincipalEligibleDesignation(faculty.designation)
+    ? await getPrincipalEvaluation(username)
+    : null;
+  const principalSection = buildPrincipalSectionPayload(faculty.designation, priEval);
+
+  return {
+    faculty: {
+      username: faculty.username,
+      name: faculty.name,
+      department: faculty.department,
+      designation: faculty.designation,
+    },
+    appraisalCycle: cycle,
+    hodSection,
+    principalSection,
+  };
 }
 
 export async function getReviewerFacultyList(dept, appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
@@ -1909,8 +2079,9 @@ export async function resetAllFacultySubmissionsAndScores() {
   await db.query("DELETE FROM department_appraisal");
 }
 
-export async function getAdminSubmissions(department, designation) {
+export async function getAdminSubmissions(department, designation, options = {}) {
   const db = await getDbPool();
+  const { includeEvaluationScores = false } = options || {};
   const baseFilter = "(is_submitted = 1 OR submission_status IN ('Submitted', 'Reopened', 'Resubmitted'))";
   let rows;
   if (department && designation) {
@@ -1931,7 +2102,59 @@ export async function getAdminSubmissions(department, designation) {
   } else {
     [rows] = await db.query(`SELECT * FROM submissions WHERE ${baseFilter} ORDER BY id DESC`);
   }
-  return rows.map(formatSubmission);
+  const formatted = rows.map(formatSubmission);
+  if (!includeEvaluationScores || formatted.length === 0) {
+    return formatted;
+  }
+
+  const usernames = [...new Set(formatted.map((s) => s.username).filter(Boolean))];
+  const [hodRows] = await db.query(
+    `SELECT * FROM hod_evaluations
+     WHERE username IN (?) AND COALESCE(is_legacy_snapshot, 0) = 0
+     ORDER BY is_submitted DESC, id DESC`,
+    [usernames]
+  );
+  const [priRows] = await db.query(
+    "SELECT * FROM principal_evaluations WHERE username IN (?)",
+    [usernames]
+  );
+
+  // Key HOD rows by username::cycle preserving highest-priority row (submitted first)
+  const hodByKey = new Map();
+  for (const h of hodRows) {
+    const c = String(h.appraisal_cycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+    const k = `${h.username}::${c}`;
+    if (!hodByKey.has(k)) {
+      hodByKey.set(k, h);
+    }
+  }
+  const priByUser = new Map(priRows.map((p) => [p.username, normalizePrincipalEvalRow(p)]));
+
+  return formatted.map((sub) => {
+    const cycle = String(sub.appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+    const hRow = hodByKey.get(`${sub.username}::${cycle}`) || null;
+    const hodSubmitted = isHodRowSubmitted(hRow);
+    const pRow = priByUser.get(sub.username) || null;
+    const priEligible = isPrincipalEligibleDesignation(sub.designation);
+    const priSubmitted = priEligible && isPrincipalRowSubmitted(pRow);
+
+    return {
+      ...sub,
+      hodSummary: {
+        isSubmitted: hodSubmitted,
+        score: hodSubmitted ? Number(hRow.hpe ?? 0) : null,
+        maxScore: hodSubmitted && hRow.max_score !== null && hRow.max_score !== undefined ? Number(hRow.max_score) : null,
+      },
+      principalSummary: priEligible
+        ? {
+            eligible: true,
+            isSubmitted: priSubmitted,
+            score: priSubmitted ? Number(pRow.total_score ?? calculatePrincipalTotalScore(pRow)) : null,
+            maxScore: PRINCIPAL_TOTAL_MAX,
+          }
+        : { eligible: false },
+    };
+  });
 }
 
 export async function exportFacultyReport(department) {

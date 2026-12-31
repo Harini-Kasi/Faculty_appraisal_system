@@ -169,7 +169,10 @@ export async function uploadQuestions(req, res) {
 export async function getAdminSubmissions(req, res) {
   const { department, designation } = req.query;
   try {
-    const submissions = await SelfAppraisalModel.getAdminSubmissions(department, designation);
+    const includeEvaluationScores = req.session?.role === "principal";
+    const submissions = await SelfAppraisalModel.getAdminSubmissions(department, designation, {
+      includeEvaluationScores,
+    });
     res.json(submissions);
   } catch (err) {
     res.status(500).json({ error: "Error fetching admin submissions." });
