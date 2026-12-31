@@ -1,6 +1,7 @@
 import express from "express";
 import multer from "multer";
 import * as adminController from "../controllers/adminController.js";
+import * as settingsController from "../controllers/settingsController.js";
 import { requireAuth } from "../middleware/authMiddleware.js";
 
 const upload = multer({
@@ -24,6 +25,16 @@ router.get("/admin/pending-submissions", requireAuth("admin"), adminController.g
 router.get("/admin/reopen-all/count", requireAuth("admin"), adminController.getBulkReopenCount);
 router.post("/admin/reopen-all", requireAuth("admin"), adminController.bulkReopenAppraisals);
 router.get("/admin/staff-list", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getAdminStaffList);
+
+// Admin Settings — Student Feedback Management & Weightage Configuration
+router.get("/admin/settings/student-feedback", requireAuth("admin"), settingsController.getStudentFeedbackRecords);
+router.get("/admin/settings/student-feedback/template", requireAuth("admin"), settingsController.downloadStudentFeedbackTemplate);
+router.get("/admin/settings/student-feedback/history", requireAuth("admin"), settingsController.getStudentFeedbackHistory);
+router.post("/admin/settings/student-feedback/preview", requireAuth("admin"), upload.single("file"), settingsController.previewStudentFeedbackUpload);
+router.post("/admin/settings/student-feedback/import", requireAuth("admin"), upload.single("file"), settingsController.importStudentFeedbackUpload);
+router.get("/admin/settings/weightages", requireAuth("admin"), settingsController.getWeightageConfigurations);
+router.put("/admin/settings/weightages/:designation", requireAuth("admin"), settingsController.saveWeightageConfiguration);
+router.get("/admin/settings/weightages/:designation/history", requireAuth("admin"), settingsController.getWeightageHistory);
 
 router.get("/analytics/department/:departmentId", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getDepartmentAnalytics);
 router.get("/analytics/department/:departmentId/faculty", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getDepartmentFacultyAnalytics);

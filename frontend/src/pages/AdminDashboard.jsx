@@ -5,6 +5,7 @@ import QuestionBuilderTab from "../components/admin/QuestionBuilderTab";
 import SubmissionsTab from "../components/admin/SubmissionsTab";
 import FacultyManagementTab from "../components/admin/FacultyManagementTab";
 import PerformanceAnalyticsTab from "../components/admin/PerformanceAnalyticsTab";
+import SettingsTab from "../components/admin/SettingsTab";
 import ChangePasswordModal from "../components/ChangePasswordModal";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
@@ -26,7 +27,7 @@ export default function AdminDashboard() {
 
   function handleTabChange(tab) {
     setActiveView(tab);
-    if (tab === "submissions" || tab === "faculty_mgmt" || tab === "analytics") {
+    if (tab === "submissions" || tab === "faculty_mgmt" || tab === "analytics" || tab === "settings") {
       setSubmissionsRefreshKey((k) => k + 1);
     }
   }
@@ -54,6 +55,8 @@ export default function AdminDashboard() {
         return "Faculty Management & Administration";
       case "analytics":
         return "Performance Analytics";
+      case "settings":
+        return "Settings";
       case "builder":
       default:
         return "Question Builder";
@@ -96,6 +99,9 @@ export default function AdminDashboard() {
           </div>
           <div className={activeView === "analytics" ? "" : "hidden"}>
             <PerformanceAnalyticsTab />
+          </div>
+          <div className={activeView === "settings" ? "" : "hidden"}>
+            <SettingsTab refreshKey={submissionsRefreshKey} />
           </div>
         </div>
       </main>

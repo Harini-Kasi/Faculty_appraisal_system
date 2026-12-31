@@ -111,9 +111,13 @@ async function isSchemaAlreadySynced(db) {
            OR (TABLE_NAME = 'submission_audit_logs' AND COLUMN_NAME = 'id')
            OR (TABLE_NAME = 'department_appraisal' AND COLUMN_NAME = 'id')
            OR (TABLE_NAME = 'hod_evaluation_responses' AND COLUMN_NAME = 'id')
+           OR (TABLE_NAME = 'student_feedback_uploads' AND COLUMN_NAME = 'id')
+           OR (TABLE_NAME = 'student_feedback_scores' AND COLUMN_NAME = 'id')
+           OR (TABLE_NAME = 'designation_weightage_configs' AND COLUMN_NAME = 'id')
+           OR (TABLE_NAME = 'designation_weightage_history' AND COLUMN_NAME = 'id')
          )`
     );
-    if (cols.length < 7) return false;
+    if (cols.length < 11) return false;
 
     const [[check]] = await db.query(
       `SELECT
@@ -614,6 +618,90 @@ async function runInitDb() {
       created_at VARCHAR(100),
       updated_at VARCHAR(100)
     ) ENGINE=InnoDB;
+  `);
+
+  // 14. Student Feedback Upload Batches
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS student_feedback_uploads (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26',
+      filename VARCHAR(255) NOT NULL,
+      uploaded_by VARCHAR(50) NOT NULL,
+      uploaded_by_role VARCHAR(32) NOT NULL DEFAULT 'admin',
+      uploaded_at VARCHAR(100) NOT NULL,
+      total_rows INT NOT NULL DEFAULT 0,
+      inserted_count INT NOT NULL DEFAULT 0,
+      updated_count INT NOT NULL DEFAULT 0,
+      replace_existing TINYINT(1) NOT NULL DEFAULT 0,
+      notes TEXT,
+      INDEX idx_fb_upload_cycle (appraisal_cycle, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+  `);
+
+  // 15. Student Feedback Scores (per faculty per appraisal cycle)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS student_feedback_scores (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      username VARCHAR(50) COLLATE utf8mb4_general_ci NOT NULL,
+      appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26',
+      upload_id INT NULL,
+      staff_code_input VARCHAR(50) NOT NULL DEFAULT '',
+      staff_name VARCHAR(150) NOT NULL DEFAULT '',
+      department VARCHAR(50) NOT NULL DEFAULT '',
+      designation VARCHAR(50) NOT NULL DEFAULT '',
+      raw_fb_score DECIMAL(6,2) NOT NULL,
+      max_raw_fb_score DECIMAL(6,2) NOT NULL DEFAULT 5.00,
+      converted_score INT NOT NULL,
+      max_converted_score INT NOT NULL DEFAULT 10,
+      uploaded_by VARCHAR(50) NOT NULL,
+      uploaded_at VARCHAR(100) NOT NULL,
+      updated_at VARCHAR(100) NOT NULL,
+      UNIQUE KEY uniq_fb_user_cycle (username, appraisal_cycle),
+      INDEX idx_fb_dept_desig (department, designation),
+      FOREIGN KEY (username) REFERENCES faculty(username) ON DELETE CASCADE,
+      FOREIGN KEY (upload_id) REFERENCES student_feedback_uploads(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+  `);
+
+  // 16. Designation Weightage Configurations (per designation per cycle)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS designation_weightage_configs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      designation VARCHAR(50) NOT NULL,
+      appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26',
+      self_appraisal DECIMAL(6,2) NULL,
+      review_based_appraisal DECIMAL(6,2) NULL,
+      student_feedback DECIMAL(6,2) NULL,
+      hod_tutorship DECIMAL(6,2) NULL,
+      hod_departmental_activity DECIMAL(6,2) NULL,
+      principal_evaluation DECIMAL(6,2) NULL,
+      total_weightage DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+      status VARCHAR(32) NOT NULL DEFAULT 'NOT_CONFIGURED',
+      is_active TINYINT(1) NOT NULL DEFAULT 0,
+      has_reference_defaults TINYINT(1) NOT NULL DEFAULT 0,
+      updated_by VARCHAR(50) DEFAULT '',
+      updated_at VARCHAR(100) DEFAULT '',
+      created_at VARCHAR(100) NOT NULL,
+      UNIQUE KEY uniq_desig_weight_cycle (designation, appraisal_cycle)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+  `);
+
+  // 17. Designation Weightage Change History
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS designation_weightage_history (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      config_id INT NULL,
+      designation VARCHAR(50) NOT NULL,
+      appraisal_cycle VARCHAR(32) NOT NULL DEFAULT '2025-26',
+      action VARCHAR(32) NOT NULL DEFAULT 'CONFIRMED',
+      previous_weights_json LONGTEXT,
+      new_weights_json LONGTEXT NOT NULL,
+      total_weightage DECIMAL(6,2) NOT NULL,
+      changed_by VARCHAR(50) NOT NULL,
+      changed_by_role VARCHAR(32) NOT NULL DEFAULT 'admin',
+      changed_at VARCHAR(100) NOT NULL,
+      INDEX idx_weight_hist_desig_cycle (designation, appraisal_cycle, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
   `);
 
   // Seed Departments with division maximum scores

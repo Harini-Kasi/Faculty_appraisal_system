@@ -197,6 +197,91 @@ export const api = {
   bulkReopenAppraisals: (reason, appraisalCycle) =>
     request("/api/admin/reopen-all", { method: "POST", body: { reason, appraisalCycle } }),
   getAdminStaffList: () => request("/api/admin/staff-list"),
+
+  // Admin Settings — Student Feedback Management
+  downloadStudentFeedbackTemplate: async () => {
+    const token = authToken || sessionStorage.getItem("fpa_auth_token") || "";
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/api/admin/settings/student-feedback/template`, { headers });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || "Failed to download template.");
+    }
+    const blob = await res.blob();
+    const blobUrl = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = "Student_Feedback_Template.xlsx";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(blobUrl);
+  },
+  previewStudentFeedbackUpload: async (file, appraisalCycle) => {
+    const token = authToken || sessionStorage.getItem("fpa_auth_token") || "";
+    const formData = new FormData();
+    formData.append("file", file);
+    if (appraisalCycle) formData.append("appraisalCycle", appraisalCycle);
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/api/admin/settings/student-feedback/preview`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Failed to preview student feedback file.");
+    return data;
+  },
+  importStudentFeedbackUpload: async (file, replaceExisting = false, appraisalCycle) => {
+    const token = authToken || sessionStorage.getItem("fpa_auth_token") || "";
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("replaceExisting", String(Boolean(replaceExisting)));
+    if (appraisalCycle) formData.append("appraisalCycle", appraisalCycle);
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/api/admin/settings/student-feedback/import`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || "Failed to import student feedback.");
+      err.requiresConfirmation = Boolean(data.requiresConfirmation);
+      err.existingConflictCount = data.existingConflictCount || 0;
+      throw err;
+    }
+    return data;
+  },
+  getStudentFeedbackRecords: ({ department = "", designation = "", search = "", cycle = "" } = {}) => {
+    const params = new URLSearchParams();
+    if (department) params.set("department", department);
+    if (designation) params.set("designation", designation);
+    if (search) params.set("search", search);
+    if (cycle) params.set("cycle", cycle);
+    const qs = params.toString();
+    return request(`/api/admin/settings/student-feedback${qs ? `?${qs}` : ""}`);
+  },
+  getStudentFeedbackHistory: (cycle = "") =>
+    request(`/api/admin/settings/student-feedback/history${cycle ? `?cycle=${encodeURIComponent(cycle)}` : ""}`),
+
+  // Admin Settings — Designation Weightage Configuration
+  getWeightageConfigurations: (cycle = "") =>
+    request(`/api/admin/settings/weightages${cycle ? `?cycle=${encodeURIComponent(cycle)}` : ""}`),
+  saveWeightageConfiguration: (designation, weights, appraisalCycle) =>
+    request(`/api/admin/settings/weightages/${encodeURIComponent(designation)}`, {
+      method: "PUT",
+      body: { weights, appraisalCycle },
+    }),
+  getWeightageHistory: (designation, cycle = "") =>
+    request(
+      `/api/admin/settings/weightages/${encodeURIComponent(designation)}/history${
+        cycle ? `?cycle=${encodeURIComponent(cycle)}` : ""
+      }`
+    ),
   getPrincipalLedgerResponse: (username, cycle) =>
     request(`/api/principal/ledger-response/${encodeURIComponent(username)}${cycle ? `?cycle=${encodeURIComponent(cycle)}` : ""}`),
 
