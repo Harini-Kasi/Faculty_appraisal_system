@@ -21,6 +21,8 @@ router.put("/admin/questions", requireAuth("admin"), adminController.saveAdminQu
 router.post("/admin/questions/upload", requireAuth("admin"), upload.single("file"), adminController.uploadQuestions);
 router.get("/admin/submissions", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getAdminSubmissions);
 router.get("/admin/pending-submissions", requireAuth("admin"), adminController.getAdminPendingSubmissions);
+router.get("/admin/reopen-all/count", requireAuth("admin"), adminController.getBulkReopenCount);
+router.post("/admin/reopen-all", requireAuth("admin"), adminController.bulkReopenAppraisals);
 router.get("/admin/staff-list", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getAdminStaffList);
 
 router.get("/analytics/department/:departmentId", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getDepartmentAnalytics);

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Search, X, UserCheck, UserX, FileText, Award, Building2, RotateCcw, Clock } from "lucide-react";
 import SubmissionCard, { PendingSubmissionCard } from "../SubmissionCard";
+import ReopenAllAppraisalsButton from "./BulkReopenModal";
 import { ANALYTICS_DEPARTMENTS, DESIGNATIONS } from "../../utils/constants";
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
@@ -10,6 +11,8 @@ export default function SubmissionsTab({
   canReopen = false,
   isPrincipalLedger = false,
   showPendingFeature = false,
+  canBulkReopen = false,
+  onBulkReopened = null,
 }) {
   const { showNotification } = useNotification();
   const [deptFilter, setDeptFilter] = useState("");
@@ -179,9 +182,30 @@ export default function SubmissionsTab({
 
   return (
     <div id="submissionsTab" className="appraisal-tab-content">
-      <p style={{ fontSize: "0.88rem", color: "var(--text-secondary)", marginBottom: "1.25rem", marginTop: "-0.5rem" }}>
-        Review, analyze, and download submitted faculty appraisal responses.
-      </p>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "0.75rem",
+          marginBottom: "1.25rem",
+          marginTop: "-0.5rem",
+        }}
+      >
+        <p style={{ fontSize: "0.88rem", color: "var(--text-secondary)", margin: 0 }}>
+          Review, analyze, and download submitted faculty appraisal responses.
+        </p>
+
+        {canBulkReopen && (
+          <ReopenAllAppraisalsButton
+            onReopened={() => {
+              setLocalRefresh((k) => k + 1);
+              if (typeof onBulkReopened === "function") onBulkReopened();
+            }}
+          />
+        )}
+      </div>
 
       {/* Summary Metrics Row */}
       <div

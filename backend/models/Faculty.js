@@ -38,7 +38,13 @@ export async function getAllFaculty(appraisalCycle = process.env.APPRAISAL_CYCLE
        ON s.id = (
          SELECT s2.id FROM submissions s2
          WHERE s2.username = f.username AND COALESCE(NULLIF(s2.appraisal_cycle, ''), '2025-26') = ?
-         ORDER BY s2.is_submitted DESC, s2.id DESC LIMIT 1
+         ORDER BY
+           CASE
+             WHEN s2.is_submitted = 1 OR s2.submission_status IN ('Submitted', 'Resubmitted') THEN 3
+             WHEN s2.submission_status = 'Reopened' THEN 2
+             ELSE 1
+           END DESC,
+           s2.id DESC LIMIT 1
        )
      ORDER BY f.name ASC`,
     [appraisalCycle, appraisalCycle]

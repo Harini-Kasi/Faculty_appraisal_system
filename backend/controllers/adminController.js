@@ -191,6 +191,36 @@ export async function getAdminPendingSubmissions(req, res) {
   }
 }
 
+export async function getBulkReopenCount(req, res) {
+  if (req.session?.role !== "admin") {
+    return res.status(403).json({ error: "Not authorized for this action." });
+  }
+  try {
+    const result = await SelfAppraisalModel.getBulkReopenCount(req.query?.cycle);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: "Error checking eligible appraisals to reopen." });
+  }
+}
+
+export async function bulkReopenAppraisals(req, res) {
+  if (req.session?.role !== "admin") {
+    return res.status(403).json({ error: "Not authorized for this action." });
+  }
+  const { reason, appraisalCycle } = req.body || {};
+  try {
+    const result = await SelfAppraisalModel.bulkReopenSubmissions({
+      actorUsername: req.session.username,
+      actorRole: req.session.role,
+      reason,
+      appraisalCycle,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message || "Error reopening appraisals." });
+  }
+}
+
 export async function getAdminStaffList(req, res) {
   try {
     const rows = await FacultyModel.getAllFaculty();

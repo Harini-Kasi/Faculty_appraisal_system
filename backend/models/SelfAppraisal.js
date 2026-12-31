@@ -29,6 +29,16 @@ export function deriveSubmissionStatus(row) {
   return Number(row.is_submitted) === 1 ? "Submitted" : "Not Submitted";
 }
 
+const SUBMISSION_PRIORITY_ORDER =
+  "CASE WHEN is_submitted = 1 OR submission_status IN ('Submitted', 'Resubmitted') THEN 3 WHEN submission_status = 'Reopened' THEN 2 ELSE 1 END DESC, id DESC";
+
+const ELIGIBLE_FACULTY_SQL_CONDITIONS = [
+  "LOWER(TRIM(f.role)) = 'faculty'",
+  "f.username != 'admin'",
+  "COALESCE(TRIM(f.designation), '') != ''",
+  "LOWER(TRIM(f.designation)) NOT IN ('admin', 'principal', 'dean')",
+];
+
 export function isStatusLocked(status) {
   return status === "Submitted" || status === "Resubmitted";
 }
@@ -194,7 +204,7 @@ export async function saveDraftSubmission(
   const [existingRows] = await db.query(
     `SELECT * FROM submissions
      WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
-     ORDER BY is_submitted DESC, id DESC LIMIT 1`,
+     ORDER BY ${SUBMISSION_PRIORITY_ORDER} LIMIT 1`,
     [username, DEFAULT_APPRAISAL_CYCLE, cycle]
   );
   const existing = existingRows[0] || null;
@@ -444,7 +454,7 @@ export async function processSubmission(username, answers, details, actorInfo = 
     const [existingRows] = await conn.query(
       `SELECT * FROM submissions
        WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
-       ORDER BY is_submitted DESC, id DESC LIMIT 1 FOR UPDATE`,
+       ORDER BY ${SUBMISSION_PRIORITY_ORDER} LIMIT 1 FOR UPDATE`,
       [username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
     );
     const existing = existingRows[0] || null;
@@ -648,7 +658,7 @@ export async function getAppraisalStatus(username, appraisalCycle = DEFAULT_APPR
   const [subRows] = await db.query(
     `SELECT * FROM submissions
      WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
-     ORDER BY is_submitted DESC, id DESC LIMIT 1`,
+     ORDER BY ${SUBMISSION_PRIORITY_ORDER} LIMIT 1`,
     [username, DEFAULT_APPRAISAL_CYCLE, cycle]
   );
   const [cycleRows] = await db.query(
@@ -739,7 +749,7 @@ export async function getDraftSubmission(username, appraisalCycle = DEFAULT_APPR
   const [rows] = await db.query(
     `SELECT * FROM submissions
      WHERE username = ? AND is_draft = 1 AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
-     ORDER BY id DESC LIMIT 1`,
+     ORDER BY ${SUBMISSION_PRIORITY_ORDER} LIMIT 1`,
     [username, DEFAULT_APPRAISAL_CYCLE, cycle]
   );
   if (rows.length === 0) return null;
@@ -1904,6 +1914,125 @@ export async function getDeanVerification(username) {
   return rows.length > 0 ? rows[0] : null;
 }
 
+async function reopenSingleSubmissionInTx(
+  conn,
+  {
+    username,
+    submission,
+    actorUsername,
+    actorRole,
+    reason,
+    appraisalCycle = DEFAULT_APPRAISAL_CYCLE,
+    now = new Date().toISOString(),
+    extraMetadata = {},
+  }
+) {
+  const previousStatus = deriveSubmissionStatus(submission);
+
+  if (!submission || (previousStatus === "Not Submitted" && Number(submission.is_submitted) !== 1)) {
+    const err = new Error("Cannot reopen an appraisal that has not been submitted yet.");
+    err.status = 400;
+    throw err;
+  }
+
+  if (previousStatus === "Reopened") {
+    const err = new Error("This appraisal is already reopened and awaiting faculty resubmission.");
+    err.status = 400;
+    throw err;
+  }
+
+  const newReopenCount = Number(submission.reopen_count || 0) + 1;
+  const flagReason = `Self-appraisal reopened by ${actorUsername} (${actorRole}): ${reason}`;
+
+  // Preserve existing HOD, Principal, Reviewer, and Dean evaluations — flag them for review instead of deleting
+  const [hRes] = await conn.query(
+    "UPDATE hod_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? AND COALESCE(is_legacy_snapshot, 0) = 0",
+    [flagReason, username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
+  );
+  const [pRes] = await conn.query(
+    "UPDATE principal_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
+    [flagReason, username]
+  );
+  const [rRes] = await conn.query(
+    "UPDATE reviewer_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
+    [flagReason, username]
+  );
+  const [dRes] = await conn.query(
+    "UPDATE dean_verifications SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
+    [flagReason, username]
+  );
+
+  const flaggedEvaluations = {
+    hod: hRes.affectedRows > 0,
+    principal: pRes.affectedRows > 0,
+    reviewer: rRes.affectedRows > 0,
+    dean: dRes.affectedRows > 0,
+  };
+  const anyEvalFlagged =
+    flaggedEvaluations.hod || flaggedEvaluations.principal || flaggedEvaluations.reviewer || flaggedEvaluations.dean ? 1 : 0;
+
+  await conn.query(
+    `UPDATE submissions SET
+       submission_status = 'Reopened',
+       is_submitted = 0,
+       is_draft = 1,
+       reopened_at = ?,
+       reopened_by = ?,
+       reopen_reason = ?,
+       reopen_count = ?,
+       needs_eval_review = ?,
+       appraisal_cycle = ?
+     WHERE id = ?`,
+    [now, actorUsername, reason, newReopenCount, anyEvalFlagged, appraisalCycle, submission.id]
+  );
+
+  await syncCycleStatus(conn, {
+    username,
+    appraisalCycle,
+    submissionId: submission.id,
+    status: "Reopened",
+    submittedAt: submission.submitted_at || "",
+    reopenedAt: now,
+    reopenedBy: actorUsername,
+    reopenReason: reason,
+    resubmittedAt: submission.resubmitted_at || "",
+    reopenCount: newReopenCount,
+    updatedAt: now,
+  });
+
+  await recordSubmissionAudit(conn, {
+    submissionId: submission.id,
+    username,
+    appraisalCycle,
+    action: "REOPENED",
+    previousStatus,
+    newStatus: "Reopened",
+    actorUsername,
+    actorRole,
+    reason,
+    metadata: {
+      reopenCount: newReopenCount,
+      preservedScore: submission.api_score ?? submission.total_score ?? 0,
+      flaggedEvaluations,
+      ...extraMetadata,
+    },
+    createdAt: now,
+  });
+
+  return {
+    ok: true,
+    username,
+    appraisalCycle,
+    previousStatus,
+    submissionStatus: "Reopened",
+    reopenedAt: now,
+    reopenedBy: actorUsername,
+    reopenReason: reason,
+    reopenCount: newReopenCount,
+    flaggedEvaluations,
+  };
+}
+
 export async function reopenSubmission({
   username,
   actorUsername,
@@ -1945,115 +2074,158 @@ export async function reopenSubmission({
     const [subRows] = await conn.query(
       `SELECT * FROM submissions
        WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ?
-       ORDER BY is_submitted DESC, id DESC LIMIT 1 FOR UPDATE`,
+       ORDER BY ${SUBMISSION_PRIORITY_ORDER} LIMIT 1 FOR UPDATE`,
       [username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
     );
     const submission = subRows[0] || null;
-    const previousStatus = deriveSubmissionStatus(submission);
 
-    if (!submission || (previousStatus === "Not Submitted" && Number(submission.is_submitted) !== 1)) {
-      const err = new Error("Cannot reopen an appraisal that has not been submitted yet.");
-      err.status = 400;
-      throw err;
-    }
-
-    if (previousStatus === "Reopened") {
-      const err = new Error("This appraisal is already reopened and awaiting faculty resubmission.");
-      err.status = 400;
-      throw err;
-    }
-
-    const now = new Date().toISOString();
-    const newReopenCount = Number(submission.reopen_count || 0) + 1;
-    const flagReason = `Self-appraisal reopened by ${actorUsername} (${actorRole}): ${trimmedReason}`;
-
-    // Preserve existing HOD, Principal, Reviewer, and Dean evaluations — flag them for review instead of deleting
-    const [hRes] = await conn.query(
-      "UPDATE hod_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ? AND COALESCE(NULLIF(appraisal_cycle, ''), ?) = ? AND COALESCE(is_legacy_snapshot, 0) = 0",
-      [flagReason, username, DEFAULT_APPRAISAL_CYCLE, appraisalCycle]
-    );
-    const [pRes] = await conn.query(
-      "UPDATE principal_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
-      [flagReason, username]
-    );
-    const [rRes] = await conn.query(
-      "UPDATE reviewer_evaluations SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
-      [flagReason, username]
-    );
-    const [dRes] = await conn.query(
-      "UPDATE dean_verifications SET needs_review = 1, review_flag_reason = ? WHERE username = ?",
-      [flagReason, username]
-    );
-
-    const flaggedEvaluations = {
-      hod: hRes.affectedRows > 0,
-      principal: pRes.affectedRows > 0,
-      reviewer: rRes.affectedRows > 0,
-      dean: dRes.affectedRows > 0,
-    };
-    const anyEvalFlagged =
-      flaggedEvaluations.hod || flaggedEvaluations.principal || flaggedEvaluations.reviewer || flaggedEvaluations.dean ? 1 : 0;
-
-    await conn.query(
-      `UPDATE submissions SET
-         submission_status = 'Reopened',
-         is_submitted = 0,
-         is_draft = 1,
-         reopened_at = ?,
-         reopened_by = ?,
-         reopen_reason = ?,
-         reopen_count = ?,
-         needs_eval_review = ?,
-         appraisal_cycle = ?
-       WHERE id = ?`,
-      [now, actorUsername, trimmedReason, newReopenCount, anyEvalFlagged, appraisalCycle, submission.id]
-    );
-
-    await syncCycleStatus(conn, {
+    const result = await reopenSingleSubmissionInTx(conn, {
       username,
-      appraisalCycle,
-      submissionId: submission.id,
-      status: "Reopened",
-      submittedAt: submission.submitted_at || "",
-      reopenedAt: now,
-      reopenedBy: actorUsername,
-      reopenReason: trimmedReason,
-      resubmittedAt: submission.resubmitted_at || "",
-      reopenCount: newReopenCount,
-      updatedAt: now,
-    });
-
-    await recordSubmissionAudit(conn, {
-      submissionId: submission.id,
-      username,
-      appraisalCycle,
-      action: "REOPENED",
-      previousStatus,
-      newStatus: "Reopened",
+      submission,
       actorUsername,
       actorRole,
       reason: trimmedReason,
-      metadata: {
-        reopenCount: newReopenCount,
-        preservedScore: submission.api_score ?? submission.total_score ?? 0,
-        flaggedEvaluations,
-      },
-      createdAt: now,
+      appraisalCycle,
+      now: new Date().toISOString(),
     });
+
+    await conn.commit();
+    return result;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+async function queryBulkReopenEligibleSubmissions(executor, appraisalCycle = DEFAULT_APPRAISAL_CYCLE, { forUpdate = false } = {}) {
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  const lockSql = forUpdate ? "FOR UPDATE" : "";
+  const [rows] = await executor.query(
+    `SELECT s.*, acs.status AS acs_status
+     FROM submissions s
+     INNER JOIN faculty f ON f.username = s.username
+     LEFT JOIN appraisal_cycle_status acs
+       ON acs.username = f.username AND acs.appraisal_cycle = ?
+     WHERE COALESCE(NULLIF(s.appraisal_cycle, ''), ?) = ?
+       AND ${ELIGIBLE_FACULTY_SQL_CONDITIONS.join("\n       AND ")}
+       AND (
+         s.submission_status IN ('Submitted', 'Resubmitted')
+         OR (COALESCE(NULLIF(s.submission_status, ''), '') = '' AND s.is_submitted = 1)
+       )
+       AND COALESCE(acs.status, '') != 'Reopened'
+     ORDER BY s.id DESC
+     ${lockSql}`,
+    [cycle, DEFAULT_APPRAISAL_CYCLE, cycle]
+  );
+
+  // Deduplicate by username so a faculty member with multiple rows is only reopened once
+  const byUser = new Map();
+  for (const row of rows) {
+    const status = deriveSubmissionStatus(row);
+    if ((status === "Submitted" || status === "Resubmitted") && !byUser.has(row.username)) {
+      byUser.set(row.username, row);
+    }
+  }
+  return Array.from(byUser.values());
+}
+
+export async function getBulkReopenCount(appraisalCycle = DEFAULT_APPRAISAL_CYCLE) {
+  const db = await getDbPool();
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  const eligible = await queryBulkReopenEligibleSubmissions(db, cycle, { forUpdate: false });
+  return {
+    appraisalCycle: cycle,
+    count: eligible.length,
+  };
+}
+
+export async function bulkReopenSubmissions({
+  actorUsername,
+  actorRole,
+  reason = "Bulk appraisal reopen by administrator",
+  appraisalCycle = DEFAULT_APPRAISAL_CYCLE,
+}) {
+  if (actorRole !== "admin") {
+    const err = new Error("Not authorized for this action.");
+    err.status = 403;
+    throw err;
+  }
+
+  const cycle = String(appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  const trimmedReason = String(reason || "").trim() || "Bulk appraisal reopen by administrator";
+  const db = await getDbPool();
+  const conn = await db.getConnection();
+
+  try {
+    await conn.beginTransaction();
+
+    const eligibleRows = await queryBulkReopenEligibleSubmissions(conn, cycle, { forUpdate: true });
+    if (eligibleRows.length === 0) {
+      await conn.commit();
+      return {
+        ok: true,
+        appraisalCycle: cycle,
+        reopenedCount: 0,
+        affectedUsernames: [],
+        message: "No submitted appraisals are available to reopen.",
+      };
+    }
+
+    const now = new Date().toISOString();
+    const affectedUsernames = [];
+
+    for (const submission of eligibleRows) {
+      await reopenSingleSubmissionInTx(conn, {
+        username: submission.username,
+        submission,
+        actorUsername,
+        actorRole,
+        reason: trimmedReason,
+        appraisalCycle: cycle,
+        now,
+        extraMetadata: {
+          bulkReopen: true,
+          bulkTotalCount: eligibleRows.length,
+        },
+      });
+      affectedUsernames.push(submission.username);
+    }
+
+    const [actorFacRows] = await conn.query(
+      "SELECT username FROM faculty WHERE username = ? LIMIT 1",
+      [actorUsername]
+    );
+    if (actorFacRows.length > 0) {
+      await recordSubmissionAudit(conn, {
+        submissionId: null,
+        username: actorFacRows[0].username,
+        appraisalCycle: cycle,
+        action: "BULK_REOPENED",
+        previousStatus: "Submitted/Resubmitted",
+        newStatus: "Reopened",
+        actorUsername,
+        actorRole,
+        reason: trimmedReason,
+        metadata: {
+          reopenedCount: affectedUsernames.length,
+          affectedUsernames,
+        },
+        createdAt: now,
+      });
+    }
 
     await conn.commit();
 
     return {
       ok: true,
-      username,
-      appraisalCycle,
-      previousStatus,
-      submissionStatus: "Reopened",
+      appraisalCycle: cycle,
+      reopenedCount: affectedUsernames.length,
+      affectedUsernames,
       reopenedAt: now,
       reopenedBy: actorUsername,
-      reopenReason: trimmedReason,
-      reopenCount: newReopenCount,
-      flaggedEvaluations,
+      message: `Successfully reopened appraisals for ${affectedUsernames.length} faculty members.`,
     };
   } catch (err) {
     await conn.rollback();
@@ -2162,10 +2334,7 @@ export async function getAdminPendingSubmissions(department, designation, option
   const cycle = String(options.appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
   const params = [cycle, DEFAULT_APPRAISAL_CYCLE, cycle];
   const conditions = [
-    "LOWER(TRIM(f.role)) = 'faculty'",
-    "f.username != 'admin'",
-    "COALESCE(TRIM(f.designation), '') != ''",
-    "LOWER(TRIM(f.designation)) NOT IN ('admin', 'principal', 'dean')",
+    ...ELIGIBLE_FACULTY_SQL_CONDITIONS,
     `NOT (
       COALESCE(s.is_submitted, 0) = 1
       OR COALESCE(s.submission_status, '') IN ('Submitted', 'Reopened', 'Resubmitted')

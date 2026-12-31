@@ -6,8 +6,9 @@ import {
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
 import { designationLabel } from "../../utils/storage";
+import ReopenAllAppraisalsButton from "./BulkReopenModal";
 
-export default function FacultyManagementTab() {
+export default function FacultyManagementTab({ refreshKey = 0, onBulkReopened = null }) {
   const { showNotification } = useNotification();
   const [facultyList, setFacultyList] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -56,7 +57,7 @@ export default function FacultyManagementTab() {
 
   useEffect(() => {
     loadFaculty();
-  }, []);
+  }, [refreshKey]);
 
   async function handleCreateFaculty(e) {
     e.preventDefault();
@@ -230,6 +231,12 @@ export default function FacultyManagementTab() {
             <button type="button" className="btn-outline-pdf" onClick={() => setShowResetAllModal(true)} style={{ color: "#d97706", borderColor: "#f59e0b" }}>
               <KeyRound size={16} /> Reset All Passwords
             </button>
+            <ReopenAllAppraisalsButton
+              onReopened={() => {
+                loadFaculty();
+                if (typeof onBulkReopened === "function") onBulkReopened();
+              }}
+            />
             <button type="button" className="btn-outline-pdf" onClick={handleExportExcel}>
               <Download size={16} /> Export Excel
             </button>

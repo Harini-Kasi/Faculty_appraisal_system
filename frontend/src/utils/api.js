@@ -193,6 +193,9 @@ export const api = {
     const qs = params.toString();
     return request(`/api/admin/pending-submissions${qs ? `?${qs}` : ""}`);
   },
+  getBulkReopenCount: () => request("/api/admin/reopen-all/count"),
+  bulkReopenAppraisals: (reason, appraisalCycle) =>
+    request("/api/admin/reopen-all", { method: "POST", body: { reason, appraisalCycle } }),
   getAdminStaffList: () => request("/api/admin/staff-list"),
   getPrincipalLedgerResponse: (username, cycle) =>
     request(`/api/principal/ledger-response/${encodeURIComponent(username)}${cycle ? `?cycle=${encodeURIComponent(cycle)}` : ""}`),

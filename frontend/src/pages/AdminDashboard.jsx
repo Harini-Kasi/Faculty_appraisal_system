@@ -26,9 +26,13 @@ export default function AdminDashboard() {
 
   function handleTabChange(tab) {
     setActiveView(tab);
-    if (tab === "submissions" || tab === "analytics") {
+    if (tab === "submissions" || tab === "faculty_mgmt" || tab === "analytics") {
       setSubmissionsRefreshKey((k) => k + 1);
     }
+  }
+
+  function handleBulkReopened() {
+    setSubmissionsRefreshKey((k) => k + 1);
   }
 
   async function handleLogout() {
@@ -76,10 +80,19 @@ export default function AdminDashboard() {
             <QuestionBuilderTab />
           </div>
           <div className={activeView === "submissions" ? "" : "hidden"}>
-            <SubmissionsTab refreshKey={submissionsRefreshKey} canReopen={true} showPendingFeature={true} />
+            <SubmissionsTab
+              refreshKey={submissionsRefreshKey}
+              canReopen={true}
+              showPendingFeature={true}
+              canBulkReopen={true}
+              onBulkReopened={handleBulkReopened}
+            />
           </div>
           <div className={activeView === "faculty_mgmt" ? "" : "hidden"}>
-            <FacultyManagementTab />
+            <FacultyManagementTab
+              refreshKey={submissionsRefreshKey}
+              onBulkReopened={handleBulkReopened}
+            />
           </div>
           <div className={activeView === "analytics" ? "" : "hidden"}>
             <PerformanceAnalyticsTab />
