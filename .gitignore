@@ -5,3 +5,9 @@ server/data.sqlite
 server/data.sqlite-shm
 server/data.sqlite-wal
 .env
+.env.*
+!.env.example
+.vercel/
+*.sql
+!*_example.sql
+*.pem

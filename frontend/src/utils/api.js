@@ -2,7 +2,7 @@
    Thin fetch wrapper for talking to the FPA API server.
    ============================================================ */
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4001";
+const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:4001" : "")).replace(/\/+$/, "");
 
 let authToken = null;
 
@@ -25,11 +25,15 @@ async function request(path, { method = "GET", body, auth = true } = {}) {
     throw new Error("Could not reach the server. Please make sure the API server is running.");
   }
 
-  const isJson = response.headers.get("content-type")?.includes("application/json");
+  const contentType = response.headers.get("content-type") || "";
+  const isJson = contentType.includes("application/json");
   const data = isJson ? await response.json() : null;
 
   if (!response.ok) {
     throw new Error(data?.error || "Something went wrong. Please try again.");
+  }
+  if (!isJson && !import.meta.env.DEV && !API_BASE) {
+    throw new Error("API configuration error: VITE_API_URL is not configured for production.");
   }
   return data;
 }
@@ -183,6 +187,8 @@ export const api = {
     return request(`/api/admin/submissions${qs ? `?${qs}` : ""}`);
   },
   getAdminStaffList: () => request("/api/admin/staff-list"),
+  getPrincipalLedgerResponse: (username, cycle) =>
+    request(`/api/principal/ledger-response/${encodeURIComponent(username)}${cycle ? `?cycle=${encodeURIComponent(cycle)}` : ""}`),
 
   // Admin Performance Analytics
   getAnalyticsByDepartment: (departmentId) =>

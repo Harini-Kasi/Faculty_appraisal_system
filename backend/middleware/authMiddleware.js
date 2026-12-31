@@ -3,10 +3,20 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
-const JWT_SECRET = process.env.JWT_SECRET || "fpa_jwt_secret_key_2026_default";
+const DEV_FALLBACK_SECRET = "fpa_jwt_secret_key_2026_default";
+
+function getJwtSecret() {
+  if (process.env.JWT_SECRET && String(process.env.JWT_SECRET).trim()) {
+    return String(process.env.JWT_SECRET).trim();
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("JWT_SECRET environment variable must be configured in production.");
+  }
+  return DEV_FALLBACK_SECRET;
+}
 
 export function createSession(role, username) {
-  return jwt.sign({ role, username }, JWT_SECRET, { expiresIn: "24h" });
+  return jwt.sign({ role, username }, getJwtSecret(), { expiresIn: "24h" });
 }
 
 export function destroySession(token) {
@@ -27,7 +37,7 @@ export function requireAuth(...allowedRoles) {
     }
 
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, getJwtSecret());
       if (allowedRoles.length && !allowedRoles.includes(decoded.role)) {
         return res.status(403).json({ error: "Not authorized for this action." });
       }

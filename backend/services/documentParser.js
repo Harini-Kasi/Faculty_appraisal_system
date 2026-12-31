@@ -2,7 +2,22 @@ import mammoth from "mammoth";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
-const pdfParse = require("pdf-parse");
+let cachedPdfParse = null;
+
+function loadPdfParse() {
+  if (cachedPdfParse) return cachedPdfParse;
+  if (typeof globalThis.DOMMatrix === "undefined") {
+    globalThis.DOMMatrix = class DOMMatrix {};
+  }
+  if (typeof globalThis.ImageData === "undefined") {
+    globalThis.ImageData = class ImageData {};
+  }
+  if (typeof globalThis.Path2D === "undefined") {
+    globalThis.Path2D = class Path2D {};
+  }
+  cachedPdfParse = require("pdf-parse");
+  return cachedPdfParse;
+}
 
 /**
  * Extract raw text from file buffer based on mimetype / filename
@@ -14,8 +29,17 @@ export async function extractTextFromFile(buffer, filename, mimetype) {
     const result = await mammoth.extractRawText({ buffer });
     return result.value || "";
   } else if (ext === "pdf" || mimetype === "application/pdf") {
-    const pdfData = await pdfParse(buffer);
-    return pdfData.text || "";
+    const pdfMod = loadPdfParse();
+    if (typeof pdfMod === "function") {
+      const pdfData = await pdfMod(buffer);
+      return pdfData.text || "";
+    }
+    if (pdfMod && typeof pdfMod.PDFParse === "function") {
+      const parser = new pdfMod.PDFParse({ data: buffer });
+      const pdfData = await parser.getText();
+      return pdfData.text || "";
+    }
+    throw new Error("PDF parser module is unavailable.");
   } else if (ext === "txt" || mimetype.startsWith("text/")) {
     return buffer.toString("utf-8");
   } else if (ext === "doc") {

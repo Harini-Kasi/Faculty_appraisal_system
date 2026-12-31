@@ -9,33 +9,66 @@ const DB_PORT = Number(process.env.DB_PORT) || 3306;
 const DB_USER = process.env.DB_USER || "root";
 const DB_PASSWORD = process.env.DB_PASSWORD || "";
 const DB_NAME = process.env.DB_NAME || "fpa_db";
+const DB_URL = process.env.DATABASE_URL || process.env.MYSQL_URL || "";
 
 let pool = null;
+let initPromise = null;
+
+function buildSslConfig() {
+  const mode = String(process.env.DB_SSL || "").trim().toLowerCase();
+  if (!mode || mode === "false" || mode === "0" || mode === "off") {
+    return undefined;
+  }
+  const rejectUnauthorized =
+    String(process.env.DB_SSL_REJECT_UNAUTHORIZED || "true").trim().toLowerCase() !== "false";
+  const ssl = { rejectUnauthorized };
+  if (process.env.DB_SSL_CA) {
+    ssl.ca = process.env.DB_SSL_CA.replace(/\\n/g, "\n");
+  }
+  return ssl;
+}
 
 export async function getDbPool() {
   if (pool) return pool;
 
-  try {
-    const tempConnection = await mysql.createConnection({
-      host: DB_HOST,
-      port: DB_PORT,
-      user: DB_USER,
-      password: DB_PASSWORD,
+  const ssl = buildSslConfig();
+
+  if (DB_URL) {
+    pool = mysql.createPool({
+      uri: DB_URL,
+      ...(ssl ? { ssl } : {}),
+      waitForConnections: true,
+      connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || (process.env.VERCEL ? 5 : 10)),
+      queueLimit: 0,
+      enableKeepAlive: true,
     });
-    await tempConnection.query(`CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\`;`);
-    await tempConnection.end();
-  } catch (err) {
-    if (err.code === "ECONNREFUSED") {
-      console.error("\n========================================================");
-      console.error("❌ ERROR: Could not connect to MySQL server at " + DB_HOST + ":" + DB_PORT);
-      console.error("👉 Please make sure MySQL is started (e.g. XAMPP MySQL or MySQL Service).");
-      console.error("========================================================\n");
-    } else if (err.code === "ER_ACCESS_DENIED_ERROR") {
-      console.error("\n========================================================");
-      console.error("❌ ERROR: MySQL Access Denied for user '" + DB_USER + "'.");
-      console.error("========================================================\n");
-    } else {
-      console.error("Warning: Could not check/create database:", err.message);
+    return pool;
+  }
+
+  if (process.env.DB_SKIP_CREATE_DB !== "true") {
+    try {
+      const tempConnection = await mysql.createConnection({
+        host: DB_HOST,
+        port: DB_PORT,
+        user: DB_USER,
+        password: DB_PASSWORD,
+        ...(ssl ? { ssl } : {}),
+      });
+      await tempConnection.query(`CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\`;`);
+      await tempConnection.end();
+    } catch (err) {
+      if (err.code === "ECONNREFUSED") {
+        console.error("\n========================================================");
+        console.error("❌ ERROR: Could not connect to MySQL server at " + DB_HOST + ":" + DB_PORT);
+        console.error("👉 Please make sure MySQL is started and accessible.");
+        console.error("========================================================\n");
+      } else if (err.code === "ER_ACCESS_DENIED_ERROR") {
+        console.error("\n========================================================");
+        console.error("❌ ERROR: MySQL Access Denied for user '" + DB_USER + "'.");
+        console.error("========================================================\n");
+      } else {
+        console.warn("Note: Skipped database creation check:", err.message);
+      }
     }
   }
 
@@ -45,16 +78,68 @@ export async function getDbPool() {
     user: DB_USER,
     password: DB_PASSWORD,
     database: DB_NAME,
+    ...(ssl ? { ssl } : {}),
     waitForConnections: true,
-    connectionLimit: 10,
+    connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || (process.env.VERCEL ? 5 : 10)),
     queueLimit: 0,
+    enableKeepAlive: true,
   });
 
   return pool;
 }
 
 export async function initDb() {
+  if (initPromise) return initPromise;
+  initPromise = runInitDb().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
+  return initPromise;
+}
+
+async function isSchemaAlreadySynced(db) {
+  try {
+    const [cols] = await db.query(
+      `SELECT CONCAT(TABLE_NAME, '.', COLUMN_NAME) AS col
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND (
+           (TABLE_NAME = 'submissions' AND COLUMN_NAME = 'additional_achievements')
+           OR (TABLE_NAME = 'hod_evaluations' AND COLUMN_NAME = 'is_legacy_snapshot')
+           OR (TABLE_NAME = 'appraisal_cycle_status' AND COLUMN_NAME = 'tutorship')
+           OR (TABLE_NAME = 'hod_eval_applicability' AND COLUMN_NAME = 'weightage_verified')
+           OR (TABLE_NAME = 'submission_audit_logs' AND COLUMN_NAME = 'id')
+           OR (TABLE_NAME = 'department_appraisal' AND COLUMN_NAME = 'id')
+           OR (TABLE_NAME = 'hod_evaluation_responses' AND COLUMN_NAME = 'id')
+         )`
+    );
+    if (cols.length < 7) return false;
+
+    const [[check]] = await db.query(
+      `SELECT
+         (SELECT COUNT(*) FROM questions) AS qCnt,
+         (SELECT COUNT(*) FROM hod_eval_applicability a
+          JOIN hod_eval_questions q ON q.id = a.question_id
+          WHERE q.question_code = 'H_ENT' AND a.weightage = 6.00 AND a.weightage_verified = 1) AS hEntOk,
+         (SELECT COUNT(*) FROM hod_evaluations
+          WHERE answers_json IS NULL AND is_submitted = 1 AND appraisal_cycle != 'LEGACY') AS staleLegacy`
+    );
+    return Number(check.qCnt) > 0 && Number(check.hEntOk) >= 1 && Number(check.staleLegacy) === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function runInitDb() {
   const db = await getDbPool();
+  if (process.env.SKIP_DB_INIT === "true") {
+    await db.query("SELECT 1");
+    return;
+  }
+  if (await isSchemaAlreadySynced(db)) {
+    console.log("✅ Production schema and migrations verified.");
+    return;
+  }
 
   // 1. Admins Table
   await db.query(`
