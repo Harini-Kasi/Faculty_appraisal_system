@@ -67,17 +67,17 @@ export default function PrincipalEvaluationTab() {
   const selfAppraisal = combinedData?.selfAppraisal;
   const hasSubmittedSelf = Boolean(
     selfAppraisal &&
-      (selfAppraisal.isSubmitted ||
-        selfAppraisal.isLocked ||
-        selfAppraisal.submissionStatus === "Submitted" ||
-        selfAppraisal.submissionStatus === "Resubmitted") &&
-      selfAppraisal.maxScore > 0
+    (selfAppraisal.isSubmitted ||
+      selfAppraisal.isLocked ||
+      selfAppraisal.submissionStatus === "Submitted" ||
+      selfAppraisal.submissionStatus === "Resubmitted") &&
+    selfAppraisal.maxScore > 0
   );
   const hodEvaluation = combinedData?.hodEvaluation;
   const hasSubmittedHod = Boolean(
     hodEvaluation &&
-      (Number(hodEvaluation.is_submitted) === 1 ||
-        Boolean(String(hodEvaluation.submitted_at || "").trim()))
+    (Number(hodEvaluation.is_submitted) === 1 ||
+      Boolean(String(hodEvaluation.submitted_at || "").trim()))
   );
 
   useEffect(() => {
@@ -229,29 +229,60 @@ export default function PrincipalEvaluationTab() {
           {!loading && facultyList.length === 0 && <p>No Professor or Associate Professor found in department.</p>}
           {!loading && (
             <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-              {facultyList.map((f) => (
-                <button
-                  key={f.username}
-                  type="button"
-                  style={{
-                    textAlign: "left",
-                    padding: "0.75rem 1rem",
-                    borderRadius: "8px",
-                    border: "1px solid var(--border-color)",
-                    background: selectedStaff === f.username ? "var(--primary-color)" : "var(--bg-secondary)",
-                    color: selectedStaff === f.username ? "#ffffff" : "var(--text-primary)",
-                    cursor: "pointer",
-                    fontWeight: "500",
-                  }}
-                  onClick={() => handleSelectFaculty(f.username)}
-                >
-                  <div style={{ fontWeight: "600" }}>{f.name}</div>
-                  <div style={{ fontSize: "0.75rem", opacity: 0.85 }}>
-                    {selectedDept === "ALL" ? `${f.department} • ` : ""}{designationLabel(f.designation)} • {f.principal_submitted ? "Evaluated" : "Pending"}
-                    {f.principal_needs_review ? " • Needs Review" : ""}
-                  </div>
-                </button>
-              ))}
+              {facultyList.map((f) => {
+                const isEvaluated = Boolean(f.principal_submitted);
+                const statusBadgeStyle = {
+                  background: isEvaluated ? "#DDF5F1" : "#FFF0E5",
+                  color: isEvaluated ? "#087E70" : "#B45309",
+                  padding: "0.15rem 0.5rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.7rem",
+                  fontWeight: "600",
+                  lineHeight: "1.2",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  whiteSpace: "nowrap",
+                };
+                return (
+                  <button
+                    key={f.username}
+                    type="button"
+                    style={{
+                      textAlign: "left",
+                      padding: "0.75rem 1rem",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-color)",
+                      background: selectedStaff === f.username ? "var(--primary-color)" : "var(--bg-secondary)",
+                      color: selectedStaff === f.username ? "#ffffff" : "var(--text-primary)",
+                      cursor: "pointer",
+                      fontWeight: "500",
+                    }}
+                    onClick={() => handleSelectFaculty(f.username)}
+                  >
+                    <div style={{ fontWeight: "600" }}>{f.name}</div>
+                    <div
+                      style={{
+                        fontSize: "0.75rem",
+                        marginTop: "0.25rem",
+                        display: "flex",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "0.35rem",
+                      }}
+                    >
+                      <span style={{ opacity: 0.85 }}>
+                        {selectedDept === "ALL" ? `${f.department} • ` : ""}{designationLabel(f.designation)}
+                      </span>
+                      <span style={statusBadgeStyle}>
+                        {isEvaluated ? "Evaluated" : "Pending"}
+                      </span>
+                      {f.principal_needs_review ? (
+                        <span style={{ opacity: 0.85 }}>• Needs Review</span>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
