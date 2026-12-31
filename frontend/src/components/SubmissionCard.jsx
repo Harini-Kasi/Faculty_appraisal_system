@@ -11,6 +11,33 @@ function isPrincipalEligibleDesignation(designation) {
   return PRINCIPAL_ELIGIBLE_DESIGNATIONS.has(String(designation || "").trim().toLowerCase());
 }
 
+export function PendingSubmissionCard({ faculty }) {
+  return (
+    <div className="pdf-submission-card card">
+      <div className="sub-card-left">
+        <div className="sub-avatar">
+          <User size={22} />
+        </div>
+        <div className="sub-info">
+          <div className="sub-name-row">
+            <h3 className="sub-staff-name">{faculty.staffName || faculty.name}</h3>
+            <span className="sub-dept-badge">{faculty.department}</span>
+          </div>
+          <div className="sub-meta-row">
+            <span className="sub-meta-item">{faculty.username}</span>
+            <span className="sub-bullet">•</span>
+            <span className="sub-meta-item">{designationLabel(faculty.designation)}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="sub-card-right">
+        <span className="pending-faculty-badge">PENDING</span>
+      </div>
+    </div>
+  );
+}
+
 export default function SubmissionCard({
   submission,
   hideWeightage = false,

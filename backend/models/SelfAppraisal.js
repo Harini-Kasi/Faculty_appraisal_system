@@ -2157,6 +2157,65 @@ export async function getAdminSubmissions(department, designation, options = {})
   });
 }
 
+export async function getAdminPendingSubmissions(department, designation, options = {}) {
+  const db = await getDbPool();
+  const cycle = String(options.appraisalCycle || DEFAULT_APPRAISAL_CYCLE).trim() || DEFAULT_APPRAISAL_CYCLE;
+  const params = [cycle, DEFAULT_APPRAISAL_CYCLE, cycle];
+  const conditions = [
+    "LOWER(TRIM(f.role)) = 'faculty'",
+    "f.username != 'admin'",
+    "COALESCE(TRIM(f.designation), '') != ''",
+    "LOWER(TRIM(f.designation)) NOT IN ('admin', 'principal', 'dean')",
+    `NOT (
+      COALESCE(s.is_submitted, 0) = 1
+      OR COALESCE(s.submission_status, '') IN ('Submitted', 'Reopened', 'Resubmitted')
+      OR COALESCE(acs.status, '') IN ('Submitted', 'Reopened', 'Resubmitted')
+    )`,
+  ];
+
+  if (department) {
+    conditions.push("f.department = ?");
+    params.push(department);
+  }
+  if (designation) {
+    conditions.push("f.designation = ?");
+    params.push(designation);
+  }
+
+  const [rows] = await db.query(
+    `SELECT f.username, f.name, f.department, f.designation
+     FROM faculty f
+     LEFT JOIN appraisal_cycle_status acs
+       ON acs.username = f.username AND acs.appraisal_cycle = ?
+     LEFT JOIN submissions s
+       ON s.id = (
+         SELECT s2.id
+         FROM submissions s2
+         WHERE s2.username = f.username
+           AND COALESCE(NULLIF(s2.appraisal_cycle, ''), ?) = ?
+         ORDER BY
+           CASE
+             WHEN s2.is_submitted = 1 OR s2.submission_status IN ('Submitted', 'Resubmitted') THEN 3
+             WHEN s2.submission_status = 'Reopened' THEN 2
+             ELSE 1
+           END DESC,
+           s2.id DESC
+         LIMIT 1
+       )
+     WHERE ${conditions.join(" AND ")}
+     ORDER BY f.name ASC, f.username ASC`,
+    params
+  );
+
+  return rows.map((row) => ({
+    username: row.username,
+    staffName: row.name,
+    department: row.department,
+    designation: row.designation,
+    status: "PENDING",
+  }));
+}
+
 export async function exportFacultyReport(department) {
   const db = await getDbPool();
   const [rows] = await db.query(

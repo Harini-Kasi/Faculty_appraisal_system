@@ -186,6 +186,13 @@ export const api = {
     const qs = params.toString();
     return request(`/api/admin/submissions${qs ? `?${qs}` : ""}`);
   },
+  getAdminPendingSubmissions: (department, designation) => {
+    const params = new URLSearchParams();
+    if (department) params.set("department", department);
+    if (designation) params.set("designation", designation);
+    const qs = params.toString();
+    return request(`/api/admin/pending-submissions${qs ? `?${qs}` : ""}`);
+  },
   getAdminStaffList: () => request("/api/admin/staff-list"),
   getPrincipalLedgerResponse: (username, cycle) =>
     request(`/api/principal/ledger-response/${encodeURIComponent(username)}${cycle ? `?cycle=${encodeURIComponent(cycle)}` : ""}`),

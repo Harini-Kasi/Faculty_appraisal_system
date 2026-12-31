@@ -20,6 +20,7 @@ router.get("/admin/questions", requireAuth("admin", "principal", "radmin", "vadm
 router.put("/admin/questions", requireAuth("admin"), adminController.saveAdminQuestions);
 router.post("/admin/questions/upload", requireAuth("admin"), upload.single("file"), adminController.uploadQuestions);
 router.get("/admin/submissions", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getAdminSubmissions);
+router.get("/admin/pending-submissions", requireAuth("admin"), adminController.getAdminPendingSubmissions);
 router.get("/admin/staff-list", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getAdminStaffList);
 
 router.get("/analytics/department/:departmentId", requireAuth("admin", "principal", "radmin", "vadmin", "hod"), adminController.getDepartmentAnalytics);

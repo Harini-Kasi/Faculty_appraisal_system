@@ -1,16 +1,23 @@
 import { useEffect, useMemo, useState, useRef } from "react";
-import { Search, X, UserCheck, UserX, FileText, Award, Building2, RotateCcw } from "lucide-react";
-import SubmissionCard from "../SubmissionCard";
+import { Search, X, UserCheck, UserX, FileText, Award, Building2, RotateCcw, Clock } from "lucide-react";
+import SubmissionCard, { PendingSubmissionCard } from "../SubmissionCard";
 import { ANALYTICS_DEPARTMENTS, DESIGNATIONS } from "../../utils/constants";
 import { useNotification } from "../../context/NotificationContext";
 import { api } from "../../utils/api";
 
-export default function SubmissionsTab({ refreshKey, canReopen = false, isPrincipalLedger = false }) {
+export default function SubmissionsTab({
+  refreshKey,
+  canReopen = false,
+  isPrincipalLedger = false,
+  showPendingFeature = false,
+}) {
   const { showNotification } = useNotification();
   const [deptFilter, setDeptFilter] = useState("");
   const [desigFilter, setDesigFilter] = useState("");
   const [staffSearch, setStaffSearch] = useState("");
+  const [activeSubTab, setActiveSubTab] = useState("submitted");
   const [submissions, setSubmissions] = useState([]);
+  const [pendingSubmissions, setPendingSubmissions] = useState([]);
   const [staffList, setStaffList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -26,12 +33,16 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
 
     Promise.all([
       api.getAdminSubmissions(deptFilter, desigFilter),
+      showPendingFeature
+        ? api.getAdminPendingSubmissions(deptFilter, desigFilter)
+        : Promise.resolve([]),
       api.getAdminStaffList().catch(() => []),
     ])
-      .then(([subRows, staffRows]) => {
+      .then(([subRows, pendingRows, staffRows]) => {
         if (!cancelled) {
-          setSubmissions(subRows);
-          setStaffList(staffRows);
+          setSubmissions(subRows || []);
+          setPendingSubmissions(Array.isArray(pendingRows) ? pendingRows : []);
+          setStaffList(staffRows || []);
         }
       })
       .catch((err) => showNotification(err.message || "Could not load data.", "error"))
@@ -43,7 +54,7 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deptFilter, desigFilter, refreshKey, localRefresh]);
+  }, [deptFilter, desigFilter, refreshKey, localRefresh, showPendingFeature]);
 
   async function handleConfirmReopen() {
     if (!reopenTarget) return;
@@ -143,6 +154,18 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
     });
   }, [submissions, staffSearch]);
 
+  const filteredPending = useMemo(() => {
+    const query = staffSearch.trim().toLowerCase();
+    if (!query) return pendingSubmissions;
+    return pendingSubmissions.filter((fac) => {
+      const name = (fac.staffName || fac.name || "").toLowerCase();
+      const username = (fac.username || "").toLowerCase();
+      const dept = (fac.department || "").toLowerCase();
+      const desig = (fac.designation || "").toLowerCase();
+      return name.includes(query) || username.includes(query) || dept.includes(query) || desig.includes(query);
+    });
+  }, [pendingSubmissions, staffSearch]);
+
   const avgScore = useMemo(() => {
     if (submissions.length === 0) return 0;
     const sum = submissions.reduce((acc, s) => acc + (Number(s.totalScore) || 0), 0);
@@ -161,7 +184,10 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
       </p>
 
       {/* Summary Metrics Row */}
-      <div className="perf-summary-cards" style={{ marginBottom: "1.5rem" }}>
+      <div
+        className={`perf-summary-cards${showPendingFeature ? " perf-summary-cards--four" : ""}`}
+        style={{ marginBottom: "1.5rem" }}
+      >
         <div className="perf-card">
           <div className="perf-card-icon">
             <FileText size={24} />
@@ -171,6 +197,30 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
             <span className="perf-card-val">{submissions.length}</span>
           </div>
         </div>
+
+        {showPendingFeature && (
+          <div
+            className={`perf-card perf-card--clickable${activeSubTab === "pending" ? " perf-card--pending-active" : ""}`}
+            role="button"
+            tabIndex={0}
+            onClick={() => setActiveSubTab("pending")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setActiveSubTab("pending");
+              }
+            }}
+            title="View pending faculty submissions"
+          >
+            <div className="perf-card-icon perf-card-icon--pending">
+              <Clock size={24} />
+            </div>
+            <div className="perf-card-info">
+              <span className="perf-card-label">Pending Submissions</span>
+              <span className="perf-card-val">{pendingSubmissions.length}</span>
+            </div>
+          </div>
+        )}
 
         <div className="perf-card">
           <div className="perf-card-icon">
@@ -194,6 +244,33 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
           </div>
         </div>
       </div>
+
+      {/* Submission Status Tabs (Admin) */}
+      {showPendingFeature && (
+        <div className="submission-tabs-bar" role="tablist" aria-label="Submission status tabs">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === "submitted"}
+            className={`submission-view-tab submission-view-tab--submitted${activeSubTab === "submitted" ? " is-active" : ""}`}
+            onClick={() => setActiveSubTab("submitted")}
+          >
+            <UserCheck size={16} />
+            <span>Submitted ({filteredSubmissions.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === "pending"}
+            className={`submission-view-tab submission-view-tab--pending${activeSubTab === "pending" ? " is-active" : ""}`}
+            onClick={() => setActiveSubTab("pending")}
+          >
+            <UserX size={16} />
+            <span>Pending ({filteredPending.length})</span>
+          </button>
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="card details-card" style={{ padding: "1.25rem 1.5rem", marginBottom: "1.75rem" }}>
@@ -329,13 +406,14 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
       {/* Submissions List */}
       <div id="submissionsList" className="submissions-list-grid">
         {loading && <div className="no-data-msg card">Loading submissions…</div>}
-        {!loading && submissions.length === 0 && (
+        {!loading && (!showPendingFeature || activeSubTab === "submitted") && submissions.length === 0 && (
           <div className="no-data-msg card">No submissions match the selected filters yet.</div>
         )}
-        {!loading && submissions.length > 0 && filteredSubmissions.length === 0 && (
+        {!loading && (!showPendingFeature || activeSubTab === "submitted") && submissions.length > 0 && filteredSubmissions.length === 0 && (
           <div className="no-data-msg card">No submissions match your search "{staffSearch}".</div>
         )}
         {!loading &&
+          (!showPendingFeature || activeSubTab === "submitted") &&
           filteredSubmissions.map((sub) => (
             <SubmissionCard
               key={sub.id}
@@ -345,6 +423,16 @@ export default function SubmissionsTab({ refreshKey, canReopen = false, isPrinci
               isPrincipalLedger={isPrincipalLedger}
               onReopen={(s) => { setReopenTarget(s); setReopenReason(""); }}
             />
+          ))}
+
+        {!loading && showPendingFeature && activeSubTab === "pending" && filteredPending.length === 0 && (
+          <div className="no-data-msg card">No pending faculty submissions found</div>
+        )}
+        {!loading &&
+          showPendingFeature &&
+          activeSubTab === "pending" &&
+          filteredPending.map((fac) => (
+            <PendingSubmissionCard key={fac.username} faculty={fac} />
           ))}
       </div>
 

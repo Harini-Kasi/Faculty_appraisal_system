@@ -179,6 +179,18 @@ export async function getAdminSubmissions(req, res) {
   }
 }
 
+export async function getAdminPendingSubmissions(req, res) {
+  const { department, designation, cycle } = req.query;
+  try {
+    const pending = await SelfAppraisalModel.getAdminPendingSubmissions(department, designation, {
+      appraisalCycle: cycle,
+    });
+    res.json(pending);
+  } catch (err) {
+    res.status(500).json({ error: "Error fetching pending faculty submissions." });
+  }
+}
+
 export async function getAdminStaffList(req, res) {
   try {
     const rows = await FacultyModel.getAllFaculty();
